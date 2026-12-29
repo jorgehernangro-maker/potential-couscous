@@ -6,11 +6,11 @@
 /* ════════════════════════════════════════════════════════════
    CONSTANTES
    ════════════════════════════════════════════════════════════ */
+// Los 3 pilares (en el código, «block»)
 const BLOCKS = [
   { id: 1, name: 'Seguridad',   hex: '#5E7A2E', desc: 'Tu liquidez y el colchón para imprevistos' },
-  { id: 2, name: 'Jubilación',  hex: '#C9A030', desc: 'Lo que apartas para cuando dejes de trabajar' },
-  { id: 3, name: 'Crecimiento', hex: '#3F78B5', desc: 'Inversión para que tu dinero crezca con el tiempo' },
-  { id: 4, name: 'Rentas',      hex: '#B5603A', desc: 'Lo que te genera ingresos sin trabajar ese mes' }
+  { id: 2, name: 'Crecimiento patrimonial', hex: '#3F78B5', desc: 'Inversión para que tu dinero crezca con el tiempo' },
+  { id: 3, name: 'Independencia', hex: '#B5603A', desc: 'Rentas e inversión alternativa, para no depender solo de la nómina' }
 ];
 const GROUPS = [
   { id: 'fijos',     name: 'Gastos fijos' },
@@ -19,19 +19,21 @@ const GROUPS = [
 ];
 // Bolsas: no son gastos del mes. Cada mes se aparta su parte y, cuando se paga, se resta de la bolsa.
 const POT = { id: 'bolsas', name: 'Bolsas' };
-// Bloque 1: cuentas, clasificadas por su uso
+// Pilar 1: cuentas, clasificadas por su uso
 const CUENTA_USES = [
   { id: 'liquidez',  name: 'Liquidez general',      desc: 'El dinero del día a día: nómina, recibos y gastos' },
   { id: 'colchon',   name: 'Colchón de emergencia', desc: 'Para imprevistos. No se toca para nada más' },
   { id: 'objetivos', name: 'Cuenta de objetivos',   desc: 'Dinero apartado para algo concreto: un viaje, el coche, la entrada del piso' }
 ];
-// Bloques 2, 3 y 4: inversiones
+// Pilares 2 y 3: inversiones
 const INV_TYPES = {
   1: ['Fondo monetario', 'Depósito 100 % líquido'],
-  2: ['Plan de pensiones', 'Plan de empleo', 'Unit linked', 'PIAS', 'SIALP', 'Fondo indexado', 'Fondo de inversión', 'Seguro de ahorro'],
-  3: ['Fondo indexado', 'ETF', 'Fondo de inversión', 'Acciones', 'Unit linked', 'Materias primas'],
-  4: ['Depósito a plazo', 'Bonos o letras', 'Deuda privada']
+  2: ['Fondo indexado', 'ETF', 'Fondo de inversión', 'Acciones', 'Plan de pensiones', 'Plan de empleo', 'PIAS', 'SIALP', 'Unit linked', 'Seguro de ahorro'],
+  3: ['Depósito a plazo', 'Bonos o letras', 'Deuda privada', 'Crowdfunding inmobiliario', 'Piso en alquiler', 'Oro y materias primas', 'Inversión privada']
 };
+// Pilar 3: estos tipos suelen tener un interés y un vencimiento fijados; el resto se sigue por su valor
+const FIXED_TYPES = ['Depósito a plazo', 'Bonos o letras', 'Deuda privada', 'Crowdfunding inmobiliario'];
+const newRentas = () => ({ rate: '', end: '', every: 3, payAmount: '', payAccountId: null, paidUntil: null });
 const FREQS = [
   { every: 1, name: 'Cada mes' }, { every: 3, name: 'Cada trimestre' }, { every: 6, name: 'Cada semestre' },
   { every: 12, name: 'Cada año' }, { every: 0, name: 'Al vencimiento' }
@@ -171,11 +173,11 @@ function defaultCategories() {
 }
 function freshState() {
   return {
-    v: 6,
+    v: 7,
     created: today(),
     onboarded: false,
     settings: { name: '', cushionMonths: 6, pinHash: null, lastBackup: null, backupSnooze: null, installHintHidden: false, lastAccount: {}, pots: {} },
-    plan: { income: 0, contrib: { 1: 0, 2: 0, 3: 0, 4: 0 } },
+    plan: { income: 0, contrib: { 1: 0, 2: 0, 3: 0 } },
     accounts: [],
     valuations: [],
     categories: defaultCategories(),
@@ -194,10 +196,16 @@ function normalize(s) {
   out.plan.contrib = { ...base.plan.contrib, ...((s.plan || {}).contrib || {}) };
   for (const k of ['accounts', 'valuations', 'categories', 'txns']) if (!Array.isArray(out[k])) out[k] = base[k];
   if (!out.categories.length) out.categories = defaultCategories();
-  // v1 → v2: el bloque 1 solo tiene cuentas (con su uso) y los bloques 2-4 solo inversiones
+  // v7: de 4 bloques a 3 pilares. Jubilación (2) y Crecimiento (3) → 2; Rentas (4) → 3
+  if (!(s.v >= 7)) {
+    const c = (s.plan || {}).contrib || {};
+    out.plan.contrib = { 1: Number(c[1]) || 0, 2: round2((Number(c[2]) || 0) + (Number(c[3]) || 0)), 3: Number(c[4]) || 0 };
+    for (const a of out.accounts) if (a.kind === 'inversion') a.block = a.block === 4 ? 3 : a.block === 1 ? 1 : 2;
+  }
+  // el pilar 1 tiene las cuentas (con su uso) y los pilares 2 y 3 solo inversiones
   for (const a of out.accounts) {
     if (a.kind === 'cuenta') { a.block = 1; if (!a.use) a.use = 'liquidez'; a.type = useOf(a).name; }
-    else if (a.kind === 'inversion') { if (![1, 2, 3, 4].includes(a.block)) a.block = 3; if (a.block === 1 && !a.use) a.use = 'liquidez'; }
+    else if (a.kind === 'inversion') { if (![1, 2, 3].includes(a.block)) a.block = 2; if (a.block === 1 && !a.use) a.use = 'liquidez'; }
   }
   if (!out.categories.some((x) => x.kind === 'ingreso' && x.name === 'Rentas')) out.categories.splice(out.categories.findIndex((x) => x.kind === 'ingreso' && /^otros/i.test(x.name)) >>> 0, 0, { id: uid(), kind: 'ingreso', name: 'Rentas', yield: true });
   // v3: categoría «Otro» para imprevistos (sustituye a «Otros gastos»)
@@ -228,7 +236,7 @@ function normalize(s) {
   }
   delete out.settings.travel;
   out.categories.forEach(toMonthly);
-  out.v = 6;
+  out.v = 7;
   return out;
 }
 
@@ -294,8 +302,8 @@ function value(a, d) { return isInv(a) ? marketValue(a, d) : book(a, d); }
 /** Revalorización acumulada hasta la fecha (valor − aportado) */
 function gainTo(a, d) { if (d < a.start) return 0; return round2(marketValue(a, d) - book(a, d)); }
 
-/* Rentas (bloque 4): interés y plazo definidos */
-const isRenta = (a) => a && a.kind === 'inversion' && a.block === 4 && a.rentas;
+/* Pilar 3 con interés y vencimiento fijados */
+const isRenta = (a) => a && a.kind === 'inversion' && a.block === 3 && a.rentas;
 function addMonthsToDate(date, n) {
   const [y, m, d] = date.split('-').map(Number);
   const t = new Date(y, m - 1 + n, 1);
@@ -356,7 +364,7 @@ function syncRentas() {
 
 function netWorth(d) { let s = 0; for (const a of S.accounts) { const v = value(a, d); if (v != null) s += v; } return round2(s); }
 function blockTotals(d) {
-  const t = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const t = { 1: 0, 2: 0, 3: 0 };
   for (const a of S.accounts) { const v = value(a, d); if (v != null) t[a.block] = round2(t[a.block] + v); }
   return t;
 }
@@ -387,14 +395,14 @@ function groupBudget(groupId) { return round2(S.categories.filter((c) => c.kind 
 function planTotals() {
   const g = {}; let spend = 0;
   for (const gr of GROUPS) { g[gr.id] = groupBudget(gr.id); spend += g[gr.id]; }
-  const contrib = round2([1, 2, 3, 4].reduce((s, b) => s + (Number(S.plan.contrib[b]) || 0), 0));
+  const contrib = round2([1, 2, 3].reduce((s, b) => s + (Number(S.plan.contrib[b]) || 0), 0));
   const income = Number(S.plan.income) || 0;
   const pots = groupBudget(POT.id);
   return { groups: g, spend: round2(spend), pots, contrib, income, margin: round2(income - spend - pots - contrib) };
 }
-/** Aportado este mes a cada bloque: traspasos que llegan a una cuenta del bloque */
+/** Aportado este mes a cada pilar: traspasos que llegan a una cuenta del pilar */
 function contributedIn(ym) {
-  const out = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const out = { 1: 0, 2: 0, 3: 0 };
   for (const t of txIn(ym)) {
     if (t.type !== 'traspaso') continue;
     const to = acc(t.toAccountId);
@@ -584,7 +592,7 @@ function blockBar(totals, light = false) {
   const pos = BLOCKS.map((b) => Math.max(0, totals[b.id]));
   const sum = pos.reduce((s, v) => s + v, 0);
   if (sum <= 0) return `<div class="blockbar${light ? ' on-light' : ''}"></div>`;
-  return `<div class="blockbar${light ? ' on-light' : ''}" role="img" aria-label="Reparto por bloques">${BLOCKS.map((b, i) => pos[i] > 0 ? `<span style="width:${(pos[i] / sum * 100).toFixed(2)}%;background:${b.hex}"></span>` : '').join('')}</div>`;
+  return `<div class="blockbar${light ? ' on-light' : ''}" role="img" aria-label="Reparto por pilares">${BLOCKS.map((b, i) => pos[i] > 0 ? `<span style="width:${(pos[i] / sum * 100).toFixed(2)}%;background:${b.hex}"></span>` : '').join('')}</div>`;
 }
 function blockLegend(totals) {
   const pos = BLOCKS.map((b) => Math.max(0, totals[b.id]));
@@ -645,7 +653,7 @@ function viewHome() {
     return `${topbar(name, 'Tu dinero, ordenado', `<button class="icon-btn" data-act="tab" data-tab="ajustes" aria-label="Ajustes" style="width:42px;height:42px">${icon('gear')}</button>`)}<div class="content">
       ${installBanner()}
       <div class="card empty"><h3>Empieza por tus cuentas</h3>
-      <p>Añade tus cuentas e inversiones, cada una en su bloque. Con eso ya ves tu patrimonio y puedes empezar a apuntar movimientos.</p>
+      <p>Añade tus cuentas e inversiones, cada una en su pilar. Con eso ya ves tu patrimonio y puedes empezar a apuntar movimientos.</p>
       <button class="btn" data-act="new-account">Añadir mi primera cuenta</button></div></div>`;
   }
   const now = today();
@@ -945,7 +953,7 @@ function viewAccounts() {
   const active = activeAccounts(), archived = S.accounts.filter((a) => a.archived);
   const head = (b) => `<div class="block-head"><span class="bh-name"><span class="dot" style="background:${b.hex}"></span>${b.id} · ${b.name}</span><span class="bh-total num">${money0(totals[b.id])}</span></div><p class="block-desc">${b.desc}</p>`;
   const addBtn = (b) => `<button class="add-in-block" data-act="new-account" data-block="${b.id}"${b.id > 1 ? ' data-kind="inversion"' : ''}>${icon('plus')}<span>${b.id === 1 ? 'Añadir cuenta o inversión líquida' : `Añadir inversión en ${b.name}`}</span></button>`;
-  const emptyNote = '<p class="block-empty">Nada en este bloque todavía.</p>';
+  const emptyNote = '<p class="block-empty">Nada en este pilar todavía.</p>';
   let blocksHTML = '';
   if (S.accounts.length) {
     const b1 = BLOCKS[0];
@@ -961,7 +969,7 @@ function viewAccounts() {
     const pi = potsInfo(now);
     if (pi.list.length) {
       const b1total = round2(cuentas.reduce((s2, a) => s2 + (value(a, now) ?? 0), 0));
-      blocksHTML += `<div class="pot-summary"><div class="pot-summary-top"><span>De tu dinero del bloque 1, apartado en bolsas</span><b class="num ${pi.total < 0 ? 'neg' : ''}">${money0(pi.total)}</b></div>
+      blocksHTML += `<div class="pot-summary"><div class="pot-summary-top"><span>De tu dinero del pilar 1, apartado en bolsas</span><b class="num ${pi.total < 0 ? 'neg' : ''}">${money0(pi.total)}</b></div>
         <div class="pot-chips">${pi.list.map((x) => `<span class="${x.balance < 0 ? 'neg' : ''}">${esc(x.cat.name)} ${money0(x.balance)}</span>`).join('')}</div>
         <div class="pot-summary-foot">Libre, sin contar bolsas: <b class="num">${money0(round2(b1total - pi.total))}</b></div></div>`;
     }
@@ -973,7 +981,7 @@ function viewAccounts() {
   }
   return `${topbar('Cuentas', `${money0(netWorth(now))} en total`, `<button class="btn small" data-act="new-account">Añadir</button>`)}
   <div class="content">
-    ${!S.accounts.length ? `<div class="card empty"><h3>Tus cuentas, por bloques</h3><p>En el bloque 1, tu dinero disponible: cuentas y productos 100 % líquidos. En los bloques 2, 3 y 4, tus inversiones.</p><button class="btn" data-act="new-account">Añadir cuenta o inversión</button></div>` : ''}
+    ${!S.accounts.length ? `<div class="card empty"><h3>Tus cuentas, por pilares</h3><p>En el pilar 1, tu dinero disponible: cuentas y productos 100 % líquidos. En los pilares 2 y 3, tus inversiones.</p><button class="btn" data-act="new-account">Añadir cuenta o inversión</button></div>` : ''}
     ${S.accounts.length ? `<section class="card">${blockBar(totals, true)}${blockLegend(totals)}</section>` : ''}
     ${blocksHTML}
     ${archived.length ? `<div class="block-head"><span class="bh-name muted">Cerradas</span></div><div class="list">${archived.map(accountRow).join('')}</div>` : ''}
@@ -1023,12 +1031,12 @@ function viewPlan() {
     </section>
 
     <section class="card">
-      <div class="card-head"><h2 class="card-title">Aportaciones al mes</h2><span class="card-note">Lo que quieres apartar en cada bloque</span></div>
+      <div class="card-head"><h2 class="card-title">Aportaciones al mes</h2><span class="card-note">Lo que quieres apartar en cada pilar</span></div>
       ${BLOCKS.map((b) => `<div class="plan-row">
         <div class="name"><span class="dot" style="background:${b.hex};display:inline-block;margin-right:6px"></span>${b.name}<small class="num">Este mes llevas ${money(cm[b.id])}</small></div>
         <div class="plan-input"><input class="num" inputmode="decimal" data-contrib="${b.id}" value="${numInput(S.plan.contrib[b.id])}" placeholder="0" aria-label="Aportación a ${b.name}"></div>
       </div>`).join('')}
-      <p class="card-note" style="margin:8px 0 0">Las aportaciones se apuntan como traspasos: de tu cuenta a la cuenta o inversión de cada bloque.</p>
+      <p class="card-note" style="margin:8px 0 0">Las aportaciones se apuntan como traspasos: de tu cuenta a la cuenta o inversión de cada pilar.</p>
     </section>
 
     <section class="card" id="plan-summary">${planSummaryHTML()}</section>
@@ -1058,7 +1066,7 @@ function openPotForm(c) {
   const b1 = activeAccounts().filter((a) => a.block === 1);
   openSheet(`<div class="sheet-head"><h2>Bolsa de ${esc(c.name)}</h2>${closeBtn()}</div>
     <form class="form" id="pot-form" novalidate>
-      <div class="field"><label for="p-acc">La guardas en</label>${b1.length ? `<select id="p-acc" class="input"><option value="">Elige una cuenta</option>${b1.map((a) => `<option value="${a.id}" ${a.id === p.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : `<p class="hint">Añade antes una cuenta en el bloque 1.</p>`}
+      <div class="field"><label for="p-acc">La guardas en</label>${b1.length ? `<select id="p-acc" class="input"><option value="">Elige una cuenta</option>${b1.map((a) => `<option value="${a.id}" ${a.id === p.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : `<p class="hint">Añade antes una cuenta en el pilar 1.</p>`}
         <p class="hint">Tu cuenta de gastos o la del colchón, como prefieras. El dinero no se mueve: la app marca que esa parte ya tiene destino.</p></div>
       <div class="field"><label for="p-init">Ya tenías apartado</label><input id="p-init" class="input num" inputmode="decimal" value="${numInput(p.initial || 0)}" placeholder="0">
         <p class="hint">Lo que ya tenías guardado para esto antes de empezar con la app.</p></div>
@@ -1083,7 +1091,7 @@ function planSummaryHTML() {
       <div class="total"><span>Margen sin asignar</span><b class="${pt.margin < 0 ? 'neg' : ''}">${money(pt.margin)}</b></div>
     </div>
     ${pt.income > 0 && pt.margin < 0 ? `<p class="form-error" style="margin-top:10px">Tu plan gasta y aporta más de lo que ingresas. Ajusta alguna partida.</p>` : ''}
-    ${pt.income > 0 && pt.margin > 0 ? `<p class="card-note" style="margin-top:10px">Tienes ${money(pt.margin)} sin destino. Asígnalos a un bloque para que no se queden sin función.</p>` : ''}`;
+    ${pt.income > 0 && pt.margin > 0 ? `<p class="card-note" style="margin-top:10px">Tienes ${money(pt.margin)} sin destino. Asígnalos a un pilar para que no se queden sin función.</p>` : ''}`;
 }
 function cushionHTML() {
   const pt = planTotals();
@@ -1138,7 +1146,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.9.1</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.11.0</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1154,9 +1162,9 @@ function viewWelcome() {
     return `<div class="full olive"><div class="inner">
       <div class="welcome-mark">${mark}</div>
       <h1 class="welcome-title">Tu dinero,<br><em>ordenado.</em></h1>
-      <p class="welcome-text">Apunta lo que entra y lo que sale, mira cuánto tienes en cada bloque y comprueba si vas según tu plan.</p>
+      <p class="welcome-text">Apunta lo que entra y lo que sale, mira cuánto tienes en cada pilar y comprueba si vas según tu plan.</p>
       <ul class="welcome-steps">
-        <li><span>1</span>Añade tus cuentas e inversiones, cada una en su bloque.</li>
+        <li><span>1</span>Añade tus cuentas e inversiones, cada una en su pilar.</li>
         <li><span>2</span>Apunta cada gasto e ingreso al momento. Tarda segundos.</li>
         <li><span>3</span>Pon tu presupuesto y mira cómo vas cada mes.</li>
       </ul>
@@ -1388,7 +1396,7 @@ function openTxForm(existing = null, preset = {}) {
       if (!(Number(t.amount) > 0) || !t.accountId) { err.textContent = 'Escribe primero cuánto inviertes y de qué cuenta sale.'; err.hidden = false; return; }
       const draft = { type: 'inversion', amount: t.amount, date: t.date, note: t.note, accountId: t.accountId };
       closeSheet();
-      openAccountForm(null, { kind: 'inversion', block: 3, invFlow: draft });
+      openAccountForm(null, { kind: 'inversion', block: 2, invFlow: draft });
       sheetReturn = () => openTxForm(null, draft);
     });
     const del = $('[data-del]', root);
@@ -1406,12 +1414,12 @@ function openTxForm(existing = null, preset = {}) {
 function openAccountForm(existing = null, preset = {}) {
   const flow = preset.invFlow || null;
   const kind0 = flow ? 'inversion' : preset.kind || (preset.block && preset.block > 1 ? 'inversion' : 'cuenta');
-  const blk0 = kind0 === 'inversion' ? (preset.block && preset.block > 1 ? preset.block : 3) : 1;
+  const blk0 = kind0 === 'inversion' ? (preset.block && preset.block > 1 ? preset.block : 2) : 1;
   const a = existing ? JSON.parse(JSON.stringify(existing)) : {
     id: null, kind: kind0, name: '', use: 'liquidez', block: blk0, type: kind0 === 'inversion' ? INV_TYPES[blk0][0] : '',
     initial: '', start: today(), currentValue: '', rentas: null
   };
-  if (a.kind === 'inversion' && a.block === 4 && !a.rentas) a.rentas = { rate: '', end: '', every: 3, payAmount: '', payAccountId: null, paidUntil: null };
+  if (!a.id && a.block === 3 && FIXED_TYPES.includes(a.type)) a.rentas = newRentas();
   let payTouched = !!(existing && existing.rentas);
   const used = !!(existing && accountUsed(existing.id));
   const cuentas = () => activeAccounts().filter((x) => x.kind === 'cuenta');
@@ -1425,7 +1433,7 @@ function openAccountForm(existing = null, preset = {}) {
   if (flow) { a.initial = 0; a.start = flow.date; }
   const capitalForm = () => flow ? Number(flow.amount) : used ? rentasCapital(existing) : Number(a.initial);
   const draw = (root) => {
-    const isR = a.kind === 'inversion' && a.block === 4;
+    const isR = !!isRenta(a);
     const r = a.rentas || {};
     if (isR && r.every && !payTouched) r.payAmount = suggestedPay(capitalForm(), r.rate, r.every) || '';
     if (isR && r.every && !r.payAccountId) r.payAccountId = (cuentas().find((x) => x.use === 'liquidez') || cuentas()[0] || {}).id || null;
@@ -1438,17 +1446,20 @@ function openAccountForm(existing = null, preset = {}) {
     };
     root.innerHTML = `<div class="sheet-grip"></div><div class="sheet-head"><h2>${a.id ? 'Editar' : flow ? 'Nueva inversión' : 'Nueva cuenta o inversión'}</h2>${closeBtn()}</div>
       <form class="form" id="acc-form" novalidate>
-        ${a.id ? '' : `<div class="field"><label for="a-where">Bloque</label><select id="a-where" class="input">${BLOCKS.map((b) => `<option value="${b.id}" ${b.id === a.block ? 'selected' : ''}>${b.id} · ${b.name}</option>`).join('')}</select>
+        ${a.id ? '' : `<div class="field"><label for="a-where">Pilar</label><select id="a-where" class="input">${BLOCKS.map((b) => `<option value="${b.id}" ${b.id === a.block ? 'selected' : ''}>${b.id} · ${b.name}</option>`).join('')}</select>
           <p class="hint">${a.block === 1 ? 'Tu dinero disponible: cuentas y productos 100 % líquidos.' : `${BLOCKS.find((b) => b.id === a.block).desc}.`}</p></div>`}
-        ${flow ? `<div class="banner" style="margin:0"><p><b>Vas a invertir ${money(flow.amount)}</b>Desde ${esc((acc(flow.accountId) || {}).name || '')}, el ${shortDate(flow.date)}. Elige en qué bloque va y qué es.</p></div>` : ''}
+        ${flow ? `<div class="banner" style="margin:0"><p><b>Vas a invertir ${money(flow.amount)}</b>Desde ${esc((acc(flow.accountId) || {}).name || '')}, el ${shortDate(flow.date)}. Elige en qué pilar va y qué es.</p></div>` : ''}
         ${a.block === 1 && !a.id && !flow ? `<div class="seg" role="group" aria-label="Qué es" style="align-self:center">
           <button type="button" data-kind="cuenta" aria-pressed="${a.kind === 'cuenta'}">Cuenta</button>
           <button type="button" data-kind="inversion" aria-pressed="${a.kind === 'inversion'}">Inversión líquida</button></div>` : ''}
-        <div class="field"><label for="a-name">Nombre</label><input id="a-name" class="input" value="${esc(a.name)}" placeholder="${a.kind === 'cuenta' ? 'Por ejemplo, Cuenta nómina' : isR ? 'Por ejemplo, Depósito Banco X' : a.block === 1 ? 'Por ejemplo, Fondo monetario X' : a.block === 2 ? 'Por ejemplo, Plan de pensiones X' : 'Por ejemplo, Fondo indexado X'}" maxlength="40"></div>
+        <div class="field"><label for="a-name">Nombre</label><input id="a-name" class="input" value="${esc(a.name)}" placeholder="${a.kind === 'cuenta' ? 'Por ejemplo, Cuenta nómina' : isR ? 'Por ejemplo, Depósito Banco X' : a.block === 1 ? 'Por ejemplo, Fondo monetario X' : a.block === 2 ? 'Por ejemplo, Fondo indexado X' : 'Por ejemplo, Oro físico'}" maxlength="40"></div>
         ${a.kind === 'inversion' ? typeField() : ''}
+        ${a.block === 3 && !a.id ? `<div class="field"><label>¿Tiene un interés y un vencimiento fijados?</label><div class="seg" role="group" aria-label="Interés y vencimiento fijados" style="align-self:flex-start">
+          <button type="button" data-fixed="1" aria-pressed="${isR}">Sí</button>
+          <button type="button" data-fixed="" aria-pressed="${!isR}">No</button></div></div>` : ''}
         ${a.block === 1 ? `<div class="field"><label for="a-use">¿Para qué es?</label><select id="a-use" class="input">${CUENTA_USES.map((u) => `<option value="${u.id}" ${u.id === a.use ? 'selected' : ''}>${u.name}</option>`).join('')}</select>
               <p class="hint">${useOf(a).desc}.</p></div>` : ''}
-        ${a.id && a.kind === 'inversion' && !isR ? `<div class="field"><label for="a-block">Bloque</label><select id="a-block" class="input">${BLOCKS.slice(0, 3).map((b) => `<option value="${b.id}" ${b.id === a.block ? 'selected' : ''}>${b.id} · ${b.name}</option>`).join('')}</select></div>` : ''}
+        ${a.id && a.kind === 'inversion' && !isR ? `<div class="field"><label for="a-block">Pilar</label><select id="a-block" class="input">${BLOCKS.map((b) => `<option value="${b.id}" ${b.id === a.block ? 'selected' : ''}>${b.id} · ${b.name}</option>`).join('')}</select></div>` : ''}
         ${flow ? '' : used ? `<p class="hint" style="font-size:12px;color:var(--ink-3)">${isR ? 'Capital' : 'Saldo inicial'}: ${money(a.initial)} desde el ${shortDate(a.start)}. Para corregir el saldo, apunta un movimiento.</p>` : `
         <div class="two">
           <div class="field"><label for="a-initial">${a.kind === 'cuenta' ? 'Saldo' : isR ? 'Capital invertido' : 'Lo que has aportado'}</label><input id="a-initial" class="input num" inputmode="decimal" value="${a.initial === '' ? '' : numInput(a.initial)}" placeholder="0,00"></div>
@@ -1463,7 +1474,7 @@ function openAccountForm(existing = null, preset = {}) {
         <div class="field"><label for="r-every">¿Cuándo cobras los intereses?</label><select id="r-every" class="input">${FREQS.map((f) => `<option value="${f.every}" ${f.every === r.every ? 'selected' : ''}>${f.name}</option>`).join('')}</select></div>
         ${r.every ? `<div class="two">
           <div class="field"><label for="r-pay">Cobras cada vez</label><input id="r-pay" class="input num" inputmode="decimal" value="${r.payAmount === '' ? '' : numInput(r.payAmount)}" placeholder="0,00"><p class="hint">Calculado con el interés. Cámbialo si tu producto paga otra cantidad.</p></div>
-          <div class="field"><label for="r-acc">Te lo ingresan en</label>${cuentas().length ? `<select id="r-acc" class="input">${cuentas().map((x) => `<option value="${x.id}" ${x.id === r.payAccountId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : `<p class="hint" style="color:var(--bad)">Primero añade una cuenta del bloque 1.</p>`}</div>
+          <div class="field"><label for="r-acc">Te lo ingresan en</label>${cuentas().length ? `<select id="r-acc" class="input">${cuentas().map((x) => `<option value="${x.id}" ${x.id === r.payAccountId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : `<p class="hint" style="color:var(--bad)">Primero añade una cuenta del pilar 1.</p>`}</div>
         </div>
         <p class="hint" style="margin:-6px 0 0;font-size:12px;color:var(--ink-3)">La app apuntará sola cada cobro como ingreso en esa cuenta.</p>`
         : `<p class="hint" style="margin:-6px 0 0;font-size:12px;color:var(--ink-3)">Los intereses se van sumando al valor día a día y los cobras todos al vencer.</p>`}
@@ -1500,7 +1511,7 @@ function openAccountForm(existing = null, preset = {}) {
       else if (b === 1) { a.kind = 'cuenta'; a.block = 1; a.rentas = null; a.type = useOf(a).name; }
       else {
         a.kind = 'inversion'; a.block = b; a.type = INV_TYPES[b][0];
-        a.rentas = b === 4 ? (a.rentas || { rate: '', end: '', every: 3, payAmount: '', payAccountId: null, paidUntil: null }) : null;
+        a.rentas = FIXED_TYPES.includes(a.type) ? (a.rentas || newRentas()) : null;
       }
       draw(root);
     });
@@ -1510,11 +1521,15 @@ function openAccountForm(existing = null, preset = {}) {
       draw(root);
     }));
     $('#a-use', root)?.addEventListener('change', () => { keep(); draw(root); });
-    $('#a-type', root)?.addEventListener('change', () => { keep(); draw(root); });
+    $('#a-type', root)?.addEventListener('change', () => {
+      keep(); if (!a.id && a.block === 3 && !a.typeOther) a.rentas = FIXED_TYPES.includes(a.type) ? (a.rentas || newRentas()) : null;
+      draw(root);
+    });
+    $$('[data-fixed]', root).forEach((btn) => btn.addEventListener('click', () => { keep(); a.rentas = btn.dataset.fixed ? (a.rentas || newRentas()) : null; draw(root); }));
     $('#a-block', root)?.addEventListener('change', () => {
       keep(); if (!a.typeOther) a.type = INV_TYPES[a.block][0];
       if (a.block === 1 && !a.use) a.use = 'liquidez';
-      a.rentas = a.block === 4 ? (a.rentas || { rate: '', end: '', every: 3, payAmount: '', payAccountId: null, paidUntil: null }) : null;
+      a.rentas = null; // al editar, solo se cambia de pilar lo que no tiene interés fijado
       draw(root);
     });
     const refreshPreview = () => { keep(); if (a.rentas && a.rentas.every && !payTouched && $('#r-pay', root)) { a.rentas.payAmount = suggestedPay(capitalForm(), a.rentas.rate, a.rentas.every) || ''; $('#r-pay', root).value = a.rentas.payAmount === '' ? '' : numInput(a.rentas.payAmount); } const pv = $('#r-preview', root); if (pv) pv.innerHTML = preview(); };
@@ -1528,7 +1543,7 @@ function openAccountForm(existing = null, preset = {}) {
       if (a.kind === 'inversion' && !String(a.type || '').trim()) return fail('Escribe el tipo de inversión.');
       if (a.initial !== '' && !isFinite(a.initial)) return fail('Revisa el importe.');
       if (a.currentValue !== '' && a.currentValue !== undefined && !isFinite(a.currentValue)) return fail('Revisa el valor.');
-      const isR = a.kind === 'inversion' && a.block === 4;
+      const isR = !!isRenta(a);
       if (isR) {
         const r = a.rentas;
         if (!(capitalForm() > 0)) return fail('Escribe el capital invertido.');

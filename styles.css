@@ -21,9 +21,8 @@
   --good-pale: #E3EEDD;
   /* Bloques — paleta validada (CVD ΔE ≥ 15) */
   --b1: #5E7A2E;
-  --b2: #C9A030;
-  --b3: #3F78B5;
-  --b4: #B5603A;
+  --b2: #3F78B5;
+  --b3: #B5603A;
   --radius: 16px;
   --radius-s: 10px;
   --tabbar-h: 64px;
