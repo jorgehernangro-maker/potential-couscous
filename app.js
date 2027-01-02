@@ -272,7 +272,6 @@ const UI = {
   statsYear: new Date().getFullYear(),
   movFilter: 'todos',
   movWho: 'comun',
-  backTo: 'inicio',
   caro: {},
   mole: 'mini',
   moleLine: 0,
@@ -283,6 +282,60 @@ const UI = {
   installPrompt: null,
   updateReady: null
 };
+
+/* ════════════════════════════════════════════════════════════
+   OCULTAR SALDOS
+   Cada importe que entra en la pantalla se cambia, antes de pintarse, por una cifra falsa y borrosa, siempre la misma.
+   El real no queda en la página. El aviso del topo es la excepción. El borrón es una sombra de texto, no un filtro: no pesa.
+   ════════════════════════════════════════════════════════════ */
+const VEIL_RE = /[−+-]?\d[\d.]*(?:,\d+)?\s?[kM]?€|\d+(?:,\d+)? días de trabajo/g, VEIL_SAY = 'saldo oculto', VEIL_FREE = '.mole-pop, .mole-mini';
+const hasSum = (s) => s.search(VEIL_RE) >= 0;
+const nativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+const typedInputs = new Set();   // campos en los que se ha escrito en esta hoja: lo que se escribe sí se ve
+let veilWatch = null;
+function veilInput(el) {
+  const real = nativeValue.get.call(el);
+  if (el.veiled || !real || /yield|rate/.test(el.id) || typedInputs.has(el.id)) return;
+  let kept = real; el.veiled = true; el.typed = false;
+  el.removeAttribute('value'); nativeValue.set.call(el, '');
+  el.placeholder = '2.480'; el.classList.add('veiled'); el.setAttribute('aria-description', VEIL_SAY);
+  // para el resto de la app el campo sigue valiendo lo mismo mientras no se escriba en él
+  Object.defineProperty(el, 'value', { configurable: true, get() { const v = nativeValue.get.call(el); return !el.typed && v === '' ? kept : v; }, set(v) { if (el.typed) nativeValue.set.call(el, v); else kept = String(v); } });
+}
+function veilText(node) {
+  const p = node.parentElement; if (!p || p.tagName === 'SCRIPT' || p.tagName === 'STYLE' || !hasSum(node.data) || p.closest(`.veil, ${VEIL_FREE}`)) return;
+  if (p.namespaceURI !== 'http://www.w3.org/1999/xhtml') { node.data = ''; return; }   // ejes de los gráficos
+  if (p.tagName === 'OPTION') { node.data = node.data.replace(VEIL_RE, '···'); return; }
+  const out = document.createDocumentFragment(); let at = 0;
+  for (const m of node.data.matchAll(VEIL_RE)) {
+    const s = document.createElement('span'); s.className = 'veil'; s.textContent = '2.480 €'; s.setAttribute('role', 'img'); s.setAttribute('aria-label', VEIL_SAY);
+    out.append(node.data.slice(at, m.index), s); at = m.index + m[0].length;
+  }
+  out.append(node.data.slice(at)); node.replaceWith(out);
+}
+function veilAttrs(el) { if (!el.closest(VEIL_FREE)) for (const k of ['aria-label', 'title']) { const v = el.getAttribute(k); if (v && hasSum(v)) el.setAttribute(k, v.replace(VEIL_RE, VEIL_SAY)); } }
+function veilAll(root) {
+  if (root.nodeType === 3) { veilText(root); return; }
+  if (root.nodeType !== 1 || !root.isConnected) return;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts = []; while (walk.nextNode()) texts.push(walk.currentNode);
+  texts.forEach(veilText);
+  [root, ...root.querySelectorAll('[aria-label], [title]')].forEach(veilAttrs);
+  (root.matches('input.num') ? [root] : root.querySelectorAll('input.num')).forEach(veilInput);
+}
+/** Enciende o apaga la vigilancia según el ajuste. Al arrancar va antes de pintar nada */
+function syncVeil() {
+  const on = duo() && !!S.settings.hide;
+  if (on === !!veilWatch) return;
+  if (!on) { veilWatch.disconnect(); veilWatch = null; return; }
+  const opts = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'title'] };
+  veilWatch = new MutationObserver((list) => {
+    for (const m of list) { if (m.type === 'childList') m.addedNodes.forEach(veilAll); else if (m.type === 'attributes') veilAttrs(m.target); else veilText(m.target); }
+    if (veilWatch) veilWatch.takeRecords();
+  });
+  veilWatch.observe(document.body, opts); veilAll(document.body);
+}
+document.addEventListener('input', (e) => { if (e.target.veiled && !e.target.typed) { e.target.typed = true; e.target.classList.remove('veiled'); } if (e.target.id) typedInputs.add(e.target.id); }, true);
+function toggleVeil() { S.settings.hide = !S.settings.hide; saveNow(); syncVeil(); const y = window.scrollY; render(); window.scrollTo(0, y); toast(S.settings.hide ? 'Saldos ocultos' : 'Saldos a la vista'); }
 
 /* ════════════════════════════════════════════════════════════
    DESHACER
@@ -916,7 +969,9 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   undo: '<path d="M9 6L4 11l5 5"/><path d="M4 11h10a6 6 0 0 1 6 6v1"/>',
   rewind: '<path d="M4 4v5h5"/><path d="M4.6 9a8.5 8.5 0 1 1-1 5"/><path d="M12 8v4.5l3 2"/>',
-  back: '<path d="M15 5l-7 7 7 7"/>',
+  star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  eyeoff: '<path d="M4 4l16 16"/><path d="M9.6 5.8A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.9 3.6M6.3 7.5A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.5-1.2"/>',
   pie: '<path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15.5 3.7A9 9 0 0 1 20.3 8.5H15.5z"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
@@ -1033,13 +1088,14 @@ function meter(spent, budget, label, small = false) {
 const app = $('#app');
 
 function render() {
+  syncVeil();
   if (S.onboarded) syncPots();
   if (duo() && UI.tab === 'cuentas') UI.tab = 'inicio';
   applyTheme();
   if (!S.onboarded) { app.innerHTML = viewWelcome(); bindWelcome(); return; }
   if (UI.locked) { app.innerHTML = viewLock(); bindLock(); return; }
-  const views = { inicio: duo() ? viewHomeDuo : viewHome, movs: viewMovs, stats: viewStats, cuentas: viewAccounts, plan: viewPlan, ajustes: viewSettings };
-  const two = duo(), tabs = two ? [['plan', 'Plan', 'plan'], ['inicio', 'Inicio', 'home'], ['movs', 'Movimientos', 'list']]
+  const views = { favs: viewFavs, inicio: duo() ? viewHomeDuo : viewHome, movs: viewMovs, stats: viewStats, cuentas: viewAccounts, plan: viewPlan, ajustes: viewSettings };
+  const two = duo(), tabs = two ? [['plan', 'Plan', 'plan'], ['movs', 'Movimientos', 'list'], ['inicio', 'Inicio', 'home'], ['favs', 'Favoritos', 'star'], ['stats', 'Estadísticas', 'pie']]
     : [['inicio', 'Inicio', 'home'], ['plan', 'Plan', 'plan'], ['cuentas', 'Cuentas', 'wallet'], ['movs', 'Movimientos', 'list'], ['stats', 'Estadísticas', 'pie']];
   const main = two ? 'inicio' : 'cuentas', showFab = two || ['inicio', 'movs', 'cuentas', 'stats'].includes(UI.tab);
   const menu = two && UI.tab !== 'movs';   // en Movimientos el botón es un + que apunta; en el resto, tres puntos con opciones
@@ -1056,8 +1112,10 @@ function render() {
   if (UI.tab === 'ajustes') bindSettings();
 }
 
-function topbar(title, sub = '', right = '', back = false) {
-  return `<header class="topbar">${back ? `<button class="icon-btn" data-act="go-back" aria-label="Volver">${icon('back')}</button>` : ''}<div class="topbar-text"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${right}</header>`;
+function topbar(title, sub = '', right = '') {
+  const off = !!S.settings.hide;
+  if (duo()) right = `<button class="icon-btn" data-act="hide" aria-pressed="${off}" aria-label="${off ? 'Mostrar saldos' : 'Ocultar saldos'}">${icon(off ? 'eyeoff' : 'eye')}</button>${right}`;
+  return `<header class="topbar"><div class="topbar-text"><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${right}</header>`;
 }
 /** Hasta qué mes se puede avanzar: el actual o el del último movimiento apuntado */
 function lastMonth() { return S.txns.reduce((m, t) => (ymOf(t.date) > m ? ymOf(t.date) : m), currentYM()); }
@@ -1328,7 +1386,7 @@ function viewStats() {
   const diff = round2(budgetTotal - total);
   const imprevTx = o ? S.txns.filter((t) => t.type === 'gasto' && t.categoryId === o.id && t.date >= R.from && t.date <= R.to).sort((a, b) => b.date.localeCompare(a.date)) : [];
   const sum = duo() ? statsMoney(R) : null, worth = duo() ? worthPoints() : [];
-  return `${topbar('Estadísticas', duo() ? 'Solo lo común' : 'En qué se va tu dinero', '', duo())}
+  return `${topbar('Estadísticas', duo() ? 'Solo lo común' : 'En qué se va tu dinero')}
   <div class="content">
     ${modeSeg}
     ${nav}
@@ -1440,8 +1498,8 @@ function pendingHTML() {
   </section>`;
 }
 const accOptions = (list, val, none) => `${none ? `<option value="">${none}</option>` : ''}${list.map((a) => `<option value="${a.id}" ${a.id === val ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
-function smallForm({ title, body, existing, read, apply, remove, extra = '', submit = 'Guardar', quiet = false, then = null }) {
-  openSheet(`<div class="sheet-head"><h2>${title}</h2>${closeBtn()}</div><form class="form" id="small-form" novalidate>${body}
+function smallForm({ title, body, existing, read, apply, remove, extra = '', submit = 'Guardar', quiet = false, then = null, fav = '' }) {
+  openSheet(`<div class="sheet-head"><h2>${title}</h2>${fav ? favBtn(fav) : ''}${closeBtn()}</div><form class="form" id="small-form" novalidate>${body}
     <p class="form-error" id="s-err" hidden></p><button class="btn block" type="submit">${submit}</button>${extra}${existing ? '<button class="btn danger block" type="button" data-del>Eliminar</button>' : ''}</form>`, (root) => {
     const done = (msg) => { save(); closeSheet(); const y = window.scrollY; render(); window.scrollTo(0, y); if (!quiet) toast(msg); };
     $('#small-form', root).addEventListener('submit', (e) => {
@@ -1454,7 +1512,7 @@ function smallForm({ title, body, existing, read, apply, remove, extra = '', sub
 }
 function openGoalForm(g = null) {
   const x = g || { name: '', saved: '', target: '', date: '', accountId: null };
-  smallForm({ title: g ? 'Editar bolsa' : 'Nueva bolsa', existing: g, body: `
+  smallForm({ title: g ? 'Editar bolsa' : 'Nueva bolsa', existing: g, fav: g ? `goal:${g.id}` : '', body: `
     <div class="field"><label for="g-name">Para qué es</label><input id="g-name" class="input" value="${esc(x.name)}" placeholder="Por ejemplo, un viaje" maxlength="40"></div>
     <div class="two"><div class="field"><label for="g-saved">Ya apartado</label><input id="g-saved" class="input num" inputmode="decimal" value="${numInput(x.saved)}" placeholder="0,00"></div>
     <div class="field"><label for="g-target">Meta</label><input id="g-target" class="input num" inputmode="decimal" value="${numInput(x.target)}" placeholder="Opcional"></div></div>
@@ -1605,7 +1663,7 @@ function openPotForm(c) {
   syncPots();
   const p = S.settings.pots[c.id]; if (!p) return;
   const b1 = activeAccounts().filter((a) => a.block === 1);
-  openSheet(`<div class="sheet-head"><h2>Bolsa de ${esc(c.name)}</h2>${closeBtn()}</div>
+  openSheet(`<div class="sheet-head"><h2>Bolsa de ${esc(c.name)}</h2>${favBtn(`pot:${c.id}`)}${closeBtn()}</div>
     <form class="form" id="pot-form" novalidate>
       <div class="field"><label for="p-acc">La guardas en</label>${b1.length ? `<select id="p-acc" class="input"><option value="">Elige una cuenta</option>${b1.map((a) => `<option value="${a.id}" ${a.id === p.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : `<p class="hint">Añade antes una cuenta en el pilar 1.</p>`}
         <p class="hint">Tu cuenta de gastos o la del colchón, como prefieras. El dinero no se mueve: la app marca que esa parte ya tiene destino.</p></div>
@@ -1698,7 +1756,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.16.0</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.0</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1815,7 +1873,7 @@ function viewPlanDuo() {
   const b = budgetCat(), kids = budgetKids(), of = (g) => S.categories.filter((c) => c.kind === 'gasto' && c.group === g && c.system !== 'budget');
   const headOf = (g, name) => `<div class="card-head"><h2 class="card-title">${name}</h2><span class="card-note num" data-bind="group-${g}">${money(groupBudget(g))} al mes</span></div>`;
   return `${topbar('Plan', 'Vuestro plan común de cada mes')}
-  <div class="content">
+  <div class="content plan-duo">
     <p class="card-note plan-note">Marca cada cosa cuando la hagas: lo que entra se suma, los gastos se restan y los traspasos pasan de una cuenta a otra.</p>
     <button class="btn block month-start" data-act="start-month">Iniciar un nuevo mes</button>
     <p class="card-note plan-note month-note">Desmarca todo el Plan. La primera nómina de cada mes también lo hace, salvo que ya lo hayáis iniciado aquí.</p>
@@ -1916,7 +1974,6 @@ function viewHomeDuo() {
   const inv = active.filter((a) => a.kind === 'inversion' || toInvest(a)), priv = inv.filter(isPrivate), plat = new Map();
   for (const a of inv) if (!priv.includes(a)) { const k = platformOf(a); if (!plat.has(k)) plat.set(k, []); plat.get(k).push(a); }
   const sum = (list) => round2(list.reduce((s, a) => s + (value(a, now) ?? 0), 0));
-  const invCard = (name, list) => `<section class="card plat" style="--plat:${platColor(name)}"><div class="card-head">${platMark(name)}<h2 class="card-title">${esc(name)}</h2><b class="num">${money0(sum(list))}</b></div>${list.length === 1 && list[0].name === name ? `${list[0].purpose ? `<p class="card-note plat-use">${esc(list[0].purpose)}</p>` : ''}<div class="plat-links"><span class="card-note">${toInvest(list[0]) ? 'Para invertir' : esc(list[0].type)}</span><button class="link-btn" data-act="account" data-id="${list[0].id}">${toInvest(list[0]) ? 'Ver cuenta' : 'Ver inversión'}</button></div>` : `<div class="list plat-list">${list.map(accountRow).join('')}</div>`}</section>`;
   const block = (name, total, text) => `<div class="block-head big"><span class="bh-name">${name}</span><span class="bh-total num">${money0(total)}</span></div>${text ? `<p class="block-desc">${text}</p>` : ''}`;
   const bags = S.goals.length + potsInfo().list.length;
   return `${head}
@@ -1937,6 +1994,30 @@ function viewHomeDuo() {
     ${priv.length ? `${block('Inversión privada', sum(priv), '')}${priv.map(privCard).join('')}` : ''}
     <button class="add-in-block" data-act="new-account">${icon('plus')}<span>Añadir cuenta o inversión</span></button>
     ${archived.length ? `<div class="block-head"><span class="bh-name muted">Cerradas</span></div><div class="list">${archived.map(accountRow).join('')}</div>` : ''}
+  </div>`;
+}
+const invCard = (name, list) => `<section class="card plat" style="--plat:${platColor(name)}"><div class="card-head">${platMark(name)}<h2 class="card-title">${esc(name)}</h2><b class="num">${money0(round2(list.reduce((s, a) => s + (value(a, today()) ?? 0), 0)))}</b></div>${list.length === 1 && list[0].name === name ? `${list[0].purpose ? `<p class="card-note plat-use">${esc(list[0].purpose)}</p>` : ''}<div class="plat-links"><span class="card-note">${toInvest(list[0]) ? 'Para invertir' : esc(list[0].type)}</span><button class="link-btn" data-act="account" data-id="${list[0].id}">${toInvest(list[0]) ? 'Ver cuenta' : 'Ver inversión'}</button></div>` : `<div class="list plat-list">${list.map(accountRow).join('')}</div>`}</section>`;
+/* Favoritos: claves «acc:id», «goal:id» o «pot:id». Son de este móvil */
+const favKeys = () => Array.isArray(S.settings.favs) ? S.settings.favs : [];
+const favBtn = (key) => { if (!duo()) return ''; const on = favKeys().includes(key); return `<button type="button" class="icon-btn fav-btn" data-act="fav" data-key="${key}" aria-pressed="${on}" aria-label="${on ? 'Quitar de favoritos' : 'Añadir a favoritos'}">${icon('star')}</button>`; };
+function toggleFav(el) {
+  const key = el.dataset.key, on = !favKeys().includes(key);
+  S.settings.favs = on ? [...favKeys(), key] : favKeys().filter((k) => k !== key); save();
+  el.setAttribute('aria-pressed', String(on)); el.setAttribute('aria-label', on ? 'Quitar de favoritos' : 'Añadir a favoritos');
+  if (UI.tab === 'favs') render(); toast(on ? 'Añadido a Favoritos' : 'Quitado de Favoritos');
+}
+function viewFavs() {
+  const cards = [], bags = [];
+  for (const key of favKeys()) {
+    const [kind, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)], a = kind === 'acc' && acc(id);
+    if (a && !a.archived) cards.push(isPrivate(a) ? privCard(a) : a.kind === 'cuenta' && !toInvest(a) ? accountCard(a) : invCard(platformOf(a), [a]));
+    const g = kind === 'goal' && S.goals.find((x) => x.id === id); if (g) bags.push(goalMini(g));
+    const p = kind === 'pot' && isPot(cat(id)) && potInfo(cat(id)); if (p) bags.push(potMini(p));
+  }
+  return `${topbar('Favoritos', 'Lo que queréis tener a mano')}
+  <div class="content">
+    ${cards.length || bags.length ? '' : `<section class="card empty fav-empty">${icon('star')}<h3>Aún no hay favoritos</h3><p>Abre una cuenta, una inversión o una bolsa y toca su estrella.</p></section>`}
+    ${cards.join('')}${bags.length ? `<div class="bag-grid">${bags.join('')}</div>` : ''}
   </div>`;
 }
 /** Inversión privada: cuándo acaba y la rentabilidad prevista en total. Lo previsto no suma en el patrimonio hasta cobrarlo */
@@ -1962,13 +2043,15 @@ function earnedSlide() {
       <div class="hero-lines num"><div><span>Intereses y saveback</span><b>${money(e.yields)}</b></div><div><span>Inversiones</span><b>${money(e.reval, { sign: true })}</b></div></div>
     </section>`;
 }
+const miniCard = (act, id, name, v, sub, ratio) => `<button class="card mini" data-act="${act}" data-id="${id}"><span class="mini-name">${esc(name)}</span><b class="num">${money0(v)}</b>${ratio === null ? '' : `<span class="meter"><span style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></span></span>`}<small>${esc(sub)}</small></button>`;
+const goalMini = (g) => { const t = Number(g.target) || 0, a = acc(g.accountId); return miniCard('goal-edit', g.id, g.name, g.saved, t ? `de ${money0(t)}` : a ? a.name : g.date ? `para ${whenText(g.date)}` : 'Sin meta', t ? g.saved / t : null); };
+const potMini = (x) => miniCard('pot-edit', x.cat.id, x.cat.name, x.balance, `${money0(x.monthly)} al mes${x.account ? ` en ${x.account.name}` : ''}`, null);
 /** Las bolsas en Inicio: tarjetas pequeñas que se pasan, o una lista */
 function bagsHome() {
   const pots = potsInfo().list;
   if (layoutMode() === 'lista') return `<section class="card"><div class="card-head"><h2 class="card-title">Cada bolsa</h2><button class="link-btn" data-act="tab" data-tab="plan">Ir al Plan</button></div><div class="pot-list">${S.goals.map(goalRow).join('')}${pots.map(potLine).join('')}</div></section>`;
-  const mini = (act, id, name, v, sub, ratio) => `<button class="card mini" data-act="${act}" data-id="${id}"><span class="mini-name">${esc(name)}</span><b class="num">${money0(v)}</b>${ratio === null ? '' : `<span class="meter"><span style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></span></span>`}<small>${esc(sub)}</small></button>`;
-  const items = [...S.goals.map((g) => { const t = Number(g.target) || 0, a = acc(g.accountId); return [g.name, mini('goal-edit', g.id, g.name, g.saved, t ? `de ${money0(t)}` : a ? a.name : g.date ? `para ${whenText(g.date)}` : 'Sin meta', t ? g.saved / t : null)]; }),
-    ...pots.map((x) => [x.cat.name, mini('pot-edit', x.cat.id, x.cat.name, x.balance, `${money0(x.monthly)} al mes${x.account ? ` en ${x.account.name}` : ''}`, null)])];
+  const items = [...S.goals.map((g) => [g.name, goalMini(g)]),
+    ...pots.map((x) => [x.cat.name, potMini(x)])];
   return caroHTML('bolsas', items.map((x) => x[1]), items.map((x) => x[0]), 'caro-mini');
 }
 const platMark = (name) => { const w = name.trim().split(/\s+/); return `<i class="plat-mark" aria-hidden="true">${esc(w.length > 1 && /^[A-ZÁÉÍÓÚ]/.test(w[1]) ? w[0][0] + w[1][0] : name.slice(0, 2))}</i>`; };
@@ -2104,7 +2187,7 @@ function addMenuHTML() {
 function addMenuItems() {
   const item = (act, ic, label, sub = '', off = false) => `<button role="menuitem" data-act="${act}"${off ? ' disabled' : ''}>${icon(ic)}<span>${label}${sub ? `<em>${esc(sub)}</em>` : ''}</span></button>`;
   const last = stepText(), total = changesTotal(sessionChanges());
-  return `${item('new-tx', 'plus', 'Añadir movimiento')}${item('open-stats', 'pie', 'Ver estadísticas')}${item('undo-last', 'undo', 'Deshacer el último movimiento', last || 'Nada que deshacer', !last)}${item('undo-session', 'rewind', 'Deshacer toda la sesión', total ? `${changesCount(total)} desde ${sinceText()}` : 'Nada que deshacer', !total)}`;
+  return `${item('new-tx', 'plus', 'Añadir movimiento')}${item('open-stats', 'pie', 'Ver estadísticas')}${item('soon', 'chart', 'Actualizar cartera de inversión', 'Pronto', true)}${item('undo-last', 'undo', 'Deshacer el último movimiento', last || 'Nada que deshacer', !last)}${item('undo-session', 'rewind', 'Deshacer toda la sesión', total ? `${changesCount(total)} desde ${sinceText()}` : 'Nada que deshacer', !total)}`;
 }
 const addMenuOpen = () => !!$('.dock.open');
 function setAddMenu(open) { const d = $('.dock'); if (!d) return; if (open) $('.add-menu', d).innerHTML = addMenuItems(); d.classList.toggle('open', open); moveFab(); $('.fab', d)?.setAttribute('aria-expanded', String(open)); }
@@ -2230,6 +2313,7 @@ let sheetCleanup = null;
 let sheetReturn = null; // si se cierra sin terminar, vuelve a la hoja anterior
 function closeBtn() { return `<button class="icon-btn" data-act="close-sheet" aria-label="Cerrar">${icon('close')}</button>`; }
 function openSheet(html, onMount) {
+  typedInputs.clear();
   sheetReturn = null;
   sheetRoot.innerHTML = `<div class="sheet-backdrop" data-act="backdrop"><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-grip"></div>${html}</div></div>`;
   document.body.style.overflow = 'hidden';
@@ -2623,7 +2707,7 @@ function openAccountDetail(id) {
       <p class="card-note" style="margin:10px 0 0">${vals.length ? `Valor actualizado el ${shortDate(vals[0].date)}.` : 'Aún no has actualizado su valor: se muestra lo aportado.'}</p>
       <button class="btn gold block" data-valuation style="margin-top:12px">Actualizar valor</button>`;
   }
-  openSheet(`<div class="sheet-head"><div><h2>${esc(a.name)}</h2><div class="card-note">${esc(a.type)} · <span class="dot" style="background:${b.hex};display:inline-block;vertical-align:middle"></span> ${b.name}${a.archived ? ' · cerrada' : ''}</div></div>${closeBtn()}</div>
+  openSheet(`<div class="sheet-head"><div><h2>${esc(a.name)}</h2><div class="card-note">${esc(a.type)} · <span class="dot" style="background:${b.hex};display:inline-block;vertical-align:middle"></span> ${b.name}${a.archived ? ' · cerrada' : ''}</div></div>${a.archived ? '' : favBtn(`acc:${a.id}`)}${closeBtn()}</div>
     <section class="card"><div class="tile-label">${isInv(a) ? 'Valor actual' : 'Saldo'}</div><div class="hero-value num" style="font-size:32px;color:var(--ink)">${money(v ?? a.initial)}</div>${invHTML}</section>
     <div class="btn-row" style="margin:12px 0"><button class="btn ghost small" data-edit>Editar</button>${isRenta(a) ? '' : `<button class="btn ghost small" data-quick="${isInv(a) ? 'aportar' : 'mov'}">${isInv(a) ? 'Aportar' : 'Apuntar aquí'}</button>`}</div>
     ${vals.length ? `<div class="eyebrow" style="margin:6px 2px 6px">Valoraciones</div><div class="list" style="margin-bottom:12px">${vals.map((x) => `<div class="list-row"><span class="row-main"><span class="row-title" style="display:block">${shortDate(x.date)}</span></span><span class="row-amount num">${money(x.value)}</span><button class="icon-btn" data-del-val="${x.id}" aria-label="Borrar valoración" style="width:30px;height:30px">${icon('close')}</button></div>`).join('')}</div>` : ''}
@@ -2818,8 +2902,9 @@ document.addEventListener('click', async (e) => {
     case 'month': { const n = addMonths(UI.month, Number(el.dataset.dir)); if (n <= lastMonth() || n < UI.month) { UI.month = n; render(); } break; }
     case 'new-tx': { const own = personalSpace() && ownAccount(me()); openTxForm(null, personalSpace() ? { who: me(), accountId: own ? own.id : null } : {}); break; }
     case 'add-menu': setAddMenu(!addMenuOpen()); break;
-    case 'open-stats': if (UI.tab !== 'stats') UI.backTo = UI.tab; UI.tab = 'stats'; render(); window.scrollTo(0, 0); break;
-    case 'go-back': UI.tab = UI.backTo; render(); window.scrollTo(0, 0); break;
+    case 'open-stats': UI.tab = 'stats'; render(); window.scrollTo(0, 0); break;
+    case 'hide': toggleVeil(); break;
+    case 'fav': toggleFav(el); break;
     case 'undo-last': { const what = stepText(); if (what) { undoStep(); afterUndo(`Deshecho. ${what}`); } break; }
     case 'start-month': startMonth(); break;
     case 'undo-session': undoSession(); break;

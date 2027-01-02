@@ -745,3 +745,27 @@ button.list-row:active { background: var(--well); }
 .caro-hero .blockbar { margin-top: 2px; height: 16px; border-radius: 8px; background: rgba(255, 255, 255, 0.16); }
 .caro-hero .legend { grid-template-columns: repeat(3, minmax(0, auto)); justify-content: space-between; gap: 8px 10px; margin: 12px 0 14px; }
 .month-note { margin-top: -4px; }
+
+/* v1.17 · barra de cinco, favoritos, encabezados del Plan y saldos ocultos */
+.dock-two .tabbar-inner { padding: 0 5px; }
+.dock-two .tab { font-size: min(11px, 2.95vw); letter-spacing: -0.025em; padding-left: 0; padding-right: 0; min-width: 0; }
+.dock-two .fab { position: absolute; right: 16px; bottom: calc(100% + 10px); width: 58px; height: 58px; }
+.dock-two .add-menu { bottom: calc(100% + 80px); }
+.dock-two .tab[aria-current="page"]:not(.tab-main) { font-weight: 700; }
+.topbar .icon-btn + .icon-btn { margin-left: 8px; }
+.sheet-head .fav-btn { margin-left: auto; margin-right: 8px; }
+.fav-btn[aria-pressed="true"] { color: var(--gold); }
+.fav-btn[aria-pressed="true"] svg { fill: currentColor; }
+.fav-empty > svg { width: 38px; height: 38px; fill: none; stroke: var(--gold); stroke-width: 1.7; stroke-linejoin: round; margin-bottom: 4px; }
+.bag-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.plan-duo { --head: linear-gradient(168deg, rgba(112, 134, 62, 0.34), rgba(112, 134, 62, 0.15) 60%, rgba(112, 134, 62, 0.07)); }
+:root[data-theme="oscuro"] .plan-duo { --head: linear-gradient(168deg, rgba(163, 183, 106, 0.34), rgba(163, 183, 106, 0.16) 60%, rgba(163, 183, 106, 0.07)); }
+.plan-duo .card > .card-head { margin: -18px -18px 16px; padding: 15px 18px 13px; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; background: var(--head); box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -1px 0 var(--hair); }
+.plan-duo .card.folded > .card-head { margin-bottom: -18px; border-radius: calc(var(--radius) - 1px); box-shadow: inset 0 1px 0 var(--glass-hi); }
+.plan-duo .card > .card-head .card-note { color: var(--ink-2); }
+.plan-duo > .block-head.big { margin: 14px 0 -4px; padding: 11px 18px; border-radius: 20px; background: var(--head); border: 1px solid var(--glass-line); box-shadow: inset 0 1px 0 var(--glass-hi), 0 0 0 0.5px var(--glass-edge); }
+.veil, .veiled::placeholder { -webkit-text-fill-color: transparent; text-shadow: 0 0 0.42em var(--veil, var(--ink)); opacity: 1; }
+.veil { -webkit-user-select: none; user-select: none; white-space: nowrap; }
+.hero .veil { --veil: #fff; }
+.plan-duo .card > .card-head + .plan-row { border-top: 0; padding-top: 0; }
+@media (max-width: 380px) { .caro-hero .legend { gap: 8px 6px; } .caro-hero .legend-item { font-size: 11px; gap: 6px; } }
