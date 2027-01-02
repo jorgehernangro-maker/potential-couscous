@@ -154,6 +154,7 @@ async function saveNow() {
   if (!ok) toast('No se ha podido guardar. Revisa el espacio libre del móvil.');
 }
 function save() {
+  track();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 150);
 }
@@ -284,6 +285,97 @@ const UI = {
 };
 
 /* ════════════════════════════════════════════════════════════
+   DESHACER
+   Una sesión va desde que la app se carga hasta que se cierra: volver desde otra app no empieza otra.
+   Cada vez que se guarda se compara con lo anterior; si cambian movimientos, queda un paso con todo lo que cambió a la vez.
+   ════════════════════════════════════════════════════════════ */
+const UNDO_LISTS = ['txns', 'accounts', 'valuations', 'categories', 'goals', 'split', 'pending'];
+const HIST = { seen: null, pots: '{}', steps: [], start: null, since: 0, gone: {}, quiet: false };
+const snapLists = (st) => Object.fromEntries(UNDO_LISTS.map((k) => [k, new Map(st[k].map((x) => [x.id, JSON.stringify(x)]))]));
+/** Mismo contenido aunque cambie el orden de los campos o aparezca alguno vacío */
+const canon = (j) => JSON.stringify(Object.entries(JSON.parse(j)).filter(([, v]) => v !== null && v !== '' && v !== false).sort(([a], [b]) => a < b ? -1 : 1));
+const sameItem = (a, b) => a === b || (!!a && !!b && canon(a) === canon(b));
+function diffMaps(a, b) {
+  const out = []; let i = 0;
+  for (const [id, before] of a) { const after = b.get(id); if (!sameItem(before, after)) out.push({ id, before, after, i }); i++; }
+  for (const [id, after] of b) if (!a.has(id)) out.push({ id, after });
+  return out;
+}
+function startHistory() {
+  if (duo()) planIncomes();
+  Object.assign(HIST, { seen: snapLists(S), pots: JSON.stringify(S.settings.pots || {}), steps: [], start: JSON.stringify(S), since: Date.now(), gone: {} });
+}
+function track() {
+  if (!HIST.start) return;
+  const now = snapLists(S), ch = {}, pots = JSON.parse(HIST.pots);
+  for (const k of UNDO_LISTS) { const d = diffMaps(HIST.seen[k], now[k]); if (d.length) ch[k] = d; }
+  HIST.seen = now; HIST.pots = JSON.stringify(S.settings.pots || {});
+  for (const k of ['accounts', 'categories']) for (const d of ch[k] || []) if (!d.after) HIST.gone[d.id] = { k, before: d.before };
+  if (HIST.quiet || !ch.txns) return;
+  // los cobros que la app apunta sola no son cosa de quien la usa: pasan a formar parte del punto de partida
+  if (ch.txns.every((d) => !d.before && JSON.parse(d.after).auto)) {
+    const st = JSON.parse(HIST.start);
+    for (const d of ch.txns) { const t = JSON.parse(d.after), a0 = st.accounts.find((a) => a.id === t.srcId), a1 = acc(t.srcId); if (a0 && a0.rentas && a1 && a1.rentas) { st.txns.push(t); a0.rentas.paidUntil = a1.rentas.paidUntil; } }
+    HIST.start = JSON.stringify(st); return;
+  }
+  HIST.steps.push({ ch, pots: Object.fromEntries((ch.categories || []).filter((d) => !d.after && pots[d.id]).map((d) => [d.id, pots[d.id]])) });
+}
+function quietSave() { HIST.quiet = true; save(); HIST.quiet = false; }
+function undoStep() {
+  const step = HIST.steps.pop(); if (!step) return;
+  for (const k of UNDO_LISTS) for (const d of step.ch[k] || []) {
+    const list = S[k], i = list.findIndex((x) => x.id === d.id), mine = k === 'txns' || (i >= 0 && sameItem(JSON.stringify(list[i]), d.after));
+    if (!d.before) { if (i >= 0 && mine && !(k === 'accounts' && accountUsed(d.id)) && !(k === 'categories' && catUsed(d.id))) list.splice(i, 1); }
+    else if (i < 0) { if (!d.after || k === 'txns') list.splice(Math.min(d.i, list.length), 0, JSON.parse(d.before)); }
+    else if (mine) list[i] = JSON.parse(d.before);
+  }
+  // si vuelve un movimiento de una cuenta o categoría borrada después, vuelve también ella
+  for (const d of step.ch.txns) if (d.before) { const t = JSON.parse(d.before); for (const id of [t.accountId, t.toAccountId, t.categoryId]) { const g = id && HIST.gone[id]; if (g && !S[g.k].some((x) => x.id === id)) S[g.k].push(JSON.parse(g.before)); } }
+  Object.assign(S.settings.pots, step.pots);
+  if ('month' in step) S.plan.month = step.month || undefined;
+  quietSave();
+}
+/** Qué es lo último que se deshará: dónde está (común o personal), qué es y cuánto */
+function stepText(step = HIST.steps[HIST.steps.length - 1]) {
+  if (!step) return '';
+  if ('month' in step) return `Inicio de ${step.name}`;
+  const nameOf = (id) => { const c = cat(id) || (HIST.gone[id] && JSON.parse(HIST.gone[id].before)); return c ? catLabel(c) : ''; };
+  const lost = [...(step.ch.categories || []), ...(step.ch.accounts || [])].find((d) => !d.after); if (lost) return `Borrado: ${JSON.parse(lost.before).name}`;
+  const d0 = step.ch.txns[0], list = step.ch.txns.map((d) => JSON.parse(d.after || d.before)), t = list[0];
+  const verb = !d0.before ? 'Apuntado' : d0.after ? 'Cambiado' : 'Borrado', where = !duo() ? '' : isCommon(t) ? ' en común' : ` en lo personal de ${ownerName(t.who)}`;
+  if (!isCommon(t) && t.who !== me()) return verb + where;   // lo del otro no se enseña
+  const sum = round2(list.reduce((s, x) => s + (x.type === 'gasto' ? -x.amount : x.amount), 0)), name = nameOf(t.categoryId);
+  const what = (name && !/^sin clasificar$/i.test(name) ? name : t.note) || (t.type === 'traspaso' ? 'Traspaso' : t.type === 'ingreso' ? 'Ingreso' : 'Gasto');
+  return `${verb}${where}: ${what}, ${money(sum, { sign: t.type === 'ingreso' })}`;
+}
+/** Cambios desde que se abrió la app, por tipo: [cuántos, en singular, en plural] */
+function sessionChanges() {
+  if (!HIST.start) return [];
+  const st = JSON.parse(HIST.start), a = snapLists(st), b = snapLists(S), n = (k) => diffMaps(a[k], b[k]).length;
+  const flat = (p) => { const o = {}; for (const k of ['contrib', 'incomes', 'incomeAcc', 'routes']) for (const [i, v] of Object.entries(p[k] || {})) if (v) o[`${k}-${i}`] = JSON.stringify(v); return o; };
+  const p0 = flat(st.plan), p1 = flat(S.plan), s0 = st.settings, s1 = S.settings;
+  let plan = [...new Set([...Object.keys(p0), ...Object.keys(p1)])].filter((k) => p0[k] !== p1[k]).length;
+  if (!duo() && Number(st.plan.income) !== Number(S.plan.income)) plan++;
+  for (const k of ['cushionMonths', 'cushionAccountId']) if ((s0[k] || '') !== (s1[k] || '')) plan++;
+  for (const [id, p] of Object.entries(s0.pots || {})) { const q = (s1.pots || {})[id]; if (q && (p.accountId !== q.accountId || p.initial !== q.initial)) plan++; }
+  return [[n('txns'), 'movimiento', 'movimientos'], [JSON.stringify(st.plan.month) !== JSON.stringify(S.plan.month) ? 1 : 0, 'inicio de mes', ''], [n('categories'), 'concepto del Plan', 'conceptos del Plan'], [plan, 'ajuste del Plan', 'ajustes del Plan'], [n('goals'), 'bolsa', 'bolsas'], [n('split'), 'inversión del mes', 'inversiones del mes'],
+    [n('pending'), 'cobro pendiente', 'cobros pendientes'], [n('accounts'), 'cuenta o inversión', 'cuentas o inversiones'], [n('valuations'), 'valoración', 'valoraciones'], [JSON.stringify(st.people) !== JSON.stringify(S.people) ? 1 : 0, 'cambio de nombres', '']].filter((x) => x[0]);
+}
+const changesTotal = (list) => list.reduce((s, x) => s + x[0], 0);
+const changesCount = (n) => `${n} ${n === 1 ? 'cambio' : 'cambios'}`;
+function sinceText() { const d = new Date(HIST.since), day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; return `${day === today() ? '' : `el ${shortDate(day)} a `}las ${d.getHours()}:${pad(d.getMinutes())}`; }
+async function undoSession() {
+  const list = sessionChanges(), total = changesTotal(list); if (!total) return;
+  const bits = list.map(([n, one, many]) => `${n} ${n === 1 ? one : many}`), what = bits.length > 1 ? `${bits.slice(0, -1).join(', ')} y ${bits[bits.length - 1]}` : bits[0], when = sinceText();
+  if (!await confirmSheet({ title: 'Deshacer toda la sesión', text: `Se ${total === 1 ? 'deshará' : 'desharán'} <b>${changesCount(total)}</b>: ${what}. Todo vuelve a como estaba al abrir la app, ${when.startsWith('el') ? when : `a ${when}`}${duo() ? ', lo común y lo personal' : ''}. El aspecto y el PIN no cambian.`, ok: `Deshacer ${changesCount(total)}`, danger: true })) return;
+  const st = JSON.parse(HIST.start);
+  for (const k of [...UNDO_LISTS, 'people', 'plan']) S[k] = st[k];
+  for (const k of ['cushionMonths', 'cushionAccountId', 'pots']) S.settings[k] = st.settings[k];
+  HIST.steps = []; HIST.gone = {}; quietSave(); syncRentas(); afterUndo('Sesión deshecha. Todo está como al abrir la app');
+}
+function afterUndo(msg) { $('.party')?.remove(); UI.mole = 'mini'; const y = window.scrollY; render(); window.scrollTo(0, y); toast(msg); }
+
+/* ════════════════════════════════════════════════════════════
    CÁLCULOS
    ════════════════════════════════════════════════════════════ */
 const acc = (id) => S.accounts.find((a) => a.id === id);
@@ -311,7 +403,7 @@ function personalMoves(pid, from, to) {
 const platformOf = (a) => (a.platform || '').trim() || a.name;
 function liquidInvested(list = S.accounts, d = today()) {
   let liquid = 0, invested = 0;
-  for (const a of list) { const v = value(a, d) ?? 0; if (a.block === 1) liquid += v; else invested += v; }
+  for (const a of list) { const v = value(a, d) ?? 0; if (a.block === 1 && !toInvest(a)) liquid += v; else invested += v; }
   return { liquid: round2(liquid), invested: round2(invested) };
 }
 /** Apartados dentro de una cuenta, o de todas si no se indica */
@@ -321,10 +413,23 @@ const splitRows = () => S.split.filter((r) => acc(r.fromId) && acc(r.toId));
 /* Checks del Plan: valen desde que se apunta la primera nómina de un mes hasta que se apunta la del siguiente */
 const PAY_RE = /n[oó]mina|sueldo|salario/i;
 const isPayroll = (t) => { const c = cat(t.categoryId); return t.type === 'ingreso' && t.amount > 0 && !!c && c.kind === 'ingreso' && PAY_RE.test(c.name); };
+/** Mes del Plan al que toca una fecha: desde el día 20 ya es el siguiente, que es cuando llegan las nóminas */
+const planYM = (d) => Number(d.slice(8)) >= 20 ? addMonths(ymOf(d), 1) : ymOf(d);
 function payCycle() {
-  let ym = '', at = 0;
-  for (const t of S.txns) if (isPayroll(t)) { const m = ymOf(t.date), x = t.at || 0; if (m > ym) { ym = m; at = x; } else if (m === ym && x < at) at = x; }
-  return ym ? { ym, at } : null;
+  const hand = S.plan.month; let ym = '', at = 0;   // hand: mes iniciado con el botón del Plan; una nómina de ese mismo mes ya no desmarca
+  for (const t of S.txns) if (isPayroll(t)) {
+    const m = hand ? planYM(t.date) : ymOf(t.date), x = t.at || 0;
+    if (hand && (x <= hand.at || m <= hand.ym)) continue;
+    if (m > ym) { ym = m; at = x; } else if (m === ym && x < at) at = x;
+  }
+  return ym ? { ym, at } : hand ? { ym: hand.ym, at: hand.at } : null;
+}
+async function startMonth() {
+  const ym = planYM(today()), name = MONTHS[Number(ym.slice(5)) - 1], n = $$('#app .tick[aria-pressed="true"]').length, prev = S.plan.month;
+  if (!await confirmSheet({ title: 'Iniciar un nuevo mes', text: `${prev && prev.ym === ym ? `Ya habíais iniciado ${name}. ` : ''}Empieza <b>${name}</b>. ${n ? `Se ${n === 1 ? 'desmarca 1 casilla' : `desmarcan ${n} casillas`} del Plan, también las de los ingresos, y lo gastado` : 'Lo gastado'} vuelve a contar desde cero. Lo ya apuntado se queda en Movimientos y los saldos no cambian.`, ok: `Iniciar ${name}` })) return;
+  S.plan.month = { ym, at: Date.now() };
+  HIST.steps.push({ ch: { txns: [] }, pots: {}, month: prev || null, name });
+  save(); render(); window.scrollTo(0, 0); toast(`Empieza ${name}. El Plan está sin marcar`);
 }
 /** ¿Se ha apuntado en el mes del Plan en curso? Sin nóminas apuntadas, cuenta el mes natural */
 function inCycle(t, p = payCycle()) { return p ? (t.at || 0) > p.at : ymOf(t.date) === currentYM(); }
@@ -388,7 +493,7 @@ function togglePlan(kind, id) {
   if (!a || a.archived) { openPayForm(c, true); return; }
   done({ ...base, type: 'gasto', accountId: a.id, categoryId: c.id, planId: c.id });
 }
-/* Ingresos del Plan: su check vale por mes natural. Es la nómina la que desmarca lo demás, así que no puede depender de sí misma */
+/* Ingresos del Plan: su check vale por mes natural, o desde que se inicia el mes con el botón. Es la nómina la que desmarca lo demás, así que no puede depender de sí misma */
 const incomeName = (k) => k === 'otros' ? 'Otros ingresos' : `Nómina de ${ownerName(k)}`;
 function incomeCat(k) {
   const list = S.categories.filter((c) => c.kind === 'ingreso');
@@ -397,7 +502,8 @@ function incomeCat(k) {
   return list.find((c) => PAY_RE.test(c.name) && c.name.toLowerCase().includes(name)) || null;
 }
 function incomeState(k) {
-  const ym = currentYM(), list = S.txns.filter((t) => t.type === 'ingreso' && isCommon(t) && ymOf(t.date) === ym), goal = Number(planIncomes()[k]) || 0;
+  const ym = currentYM(), hand = S.plan.month, valid = (t) => (ymOf(t.date) === ym || (!!hand && hand.ym === ym && planYM(t.date) === ym)) && (!hand || (t.at || 0) > hand.at);
+  const list = S.txns.filter((t) => t.type === 'ingreso' && isCommon(t) && valid(t)), goal = Number(planIncomes()[k]) || 0;
   const tx = list.find((t) => t.planId === `inc-${k}`); if (tx) return { on: true, tx };
   const c = incomeCat(k), done = c && !/^otros/i.test(c.name) ? round2(list.filter((t) => t.categoryId === c.id).reduce((x, t) => x + t.amount, 0)) : 0;
   const on = k === 'otros' ? goal > 0 && done >= goal : done > 0;   // la nómina varía: con una apuntada basta
@@ -685,7 +791,7 @@ function availableIn(a) {
   const v = value(a, today()) ?? 0, mode = availMode(a);
   return mode === 'no' ? 0 : round2(Math.max(0, mode === 'todo' ? v : v - accountTarget(a).total));
 }
-/** Líquido: todo lo que hay en cuentas. Disponible: lo que se puede usar sin tocar objetivos */
+/** Líquido: lo que hay en cuentas, sin lo que es para invertir. Disponible: lo que se puede usar sin tocar objetivos */
 function moneyNow() {
   const li = liquidInvested(activeAccounts());
   const available = round2(activeAccounts().reduce((s, a) => s + availableIn(a), 0));
@@ -694,8 +800,10 @@ function moneyNow() {
   const set = round2(S.goals.filter((g) => !counted(g.accountId)).reduce((s, g) => s + (Number(g.saved) || 0), 0) + potsInfo().list.filter((x) => !(x.account && counted(x.account.id))).reduce((s, x) => s + Math.max(0, x.balance), 0));
   return { ...li, available, set, free: round2(available - set) };
 }
+/** Cuenta cuyo dinero es para invertir: entre dos se enseña y se suma con las inversiones */
+const toInvest = (a) => duo() && a.kind === 'cuenta' && availMode(a) === 'no';
 /** Un color por plataforma, el mismo para todas sus cuentas */
-const PLAT_COLORS = [[/ibercaja/i, '#2479BD'], [/trade/i, '#6C7480'], [/rand/i, '#12917F'], [/myinvestor/i, '#8257C2'], [/oro/i, '#B8922F']];
+const PLAT_COLORS = [[/ibercaja/i, '#DB7326'], [/trade/i, '#6C7480'], [/rand/i, '#2479BD'], [/myinvestor/i, '#8257C2'], [/oro/i, '#B8922F']];
 const PLAT_REST = ['#3F78B5', '#5E7A2E', '#B5603A', '#8257C2', '#12917F', '#B0476B'];
 function platColor(name) {
   const hit = PLAT_COLORS.find(([re]) => re.test(name)); if (hit) return hit[1];
@@ -806,6 +914,8 @@ const ICONS = {
   plan: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  undo: '<path d="M9 6L4 11l5 5"/><path d="M4 11h10a6 6 0 0 1 6 6v1"/>',
+  rewind: '<path d="M4 4v5h5"/><path d="M4.6 9a8.5 8.5 0 1 1-1 5"/><path d="M12 8v4.5l3 2"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
   pie: '<path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15.5 3.7A9 9 0 0 1 20.3 8.5H15.5z"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -932,13 +1042,14 @@ function render() {
   const two = duo(), tabs = two ? [['plan', 'Plan', 'plan'], ['inicio', 'Inicio', 'home'], ['movs', 'Movimientos', 'list']]
     : [['inicio', 'Inicio', 'home'], ['plan', 'Plan', 'plan'], ['cuentas', 'Cuentas', 'wallet'], ['movs', 'Movimientos', 'list'], ['stats', 'Estadísticas', 'pie']];
   const main = two ? 'inicio' : 'cuentas', showFab = two || ['inicio', 'movs', 'cuentas', 'stats'].includes(UI.tab);
-  const fab = showFab ? `<button class="fab" data-act="${two ? 'add-menu' : 'new-tx'}" aria-label="${two ? 'Añadir o ver más' : 'Apuntar movimiento'}"${two ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>${icon('plus')}</button>` : '';
+  const menu = two && UI.tab !== 'movs';   // en Movimientos el botón es un + que apunta; en el resto, tres puntos con opciones
+  const fab = showFab ? `<button class="fab" data-act="${menu ? 'add-menu' : 'new-tx'}" aria-label="${menu ? 'Opciones' : 'Añadir movimiento'}"${menu ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>${two ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path/><path/><path/></svg>' : icon('plus')}</button>` : '';
   app.innerHTML = `<div class="app-shell">${moleHTML()}${views[UI.tab]()}</div>
     ${two ? '' : fab}
     <div class="dock${two ? ' dock-two' : ''}">${two ? addMenuHTML() : ''}<nav class="tabbar" aria-label="Secciones"><div class="tabbar-inner" style="grid-template-columns:repeat(${tabs.length},1fr)">
       ${tabs.map(([id, label, ic]) => `<button class="tab${id === main ? ' tab-main' : ''}" data-act="tab" data-tab="${id}" ${UI.tab === id ? 'aria-current="page"' : ''}>${id === main ? `<span class="tab-ico">${icon(ic)}</span>` : icon(ic)}<span>${label}</span></button>`).join('')}
     </div></nav>${two ? fab : ''}</div>`;
-  makeCaros(); makeFolds();
+  moveFab(); makeCaros(); makeFolds();
   if (UI.tab === 'inicio') bindLineChart();
   if (UI.tab === 'stats') { bindLineChart(); bindEvoChart(); }
   if (UI.tab === 'plan') bindPlan();
@@ -1587,7 +1698,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.15.1</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.16.0</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1705,7 +1816,9 @@ function viewPlanDuo() {
   const headOf = (g, name) => `<div class="card-head"><h2 class="card-title">${name}</h2><span class="card-note num" data-bind="group-${g}">${money(groupBudget(g))} al mes</span></div>`;
   return `${topbar('Plan', 'Vuestro plan común de cada mes')}
   <div class="content">
-    <p class="card-note plan-note">Marca cada cosa cuando la hagas: lo que entra se suma, los gastos se restan y los traspasos pasan de una cuenta a otra. Con la nómina del mes se desmarcan los gastos y los traspasos.</p>
+    <p class="card-note plan-note">Marca cada cosa cuando la hagas: lo que entra se suma, los gastos se restan y los traspasos pasan de una cuenta a otra.</p>
+    <button class="btn block month-start" data-act="start-month">Iniciar un nuevo mes</button>
+    <p class="card-note plan-note month-note">Desmarca todo el Plan. La primera nómina de cada mes también lo hace, salvo que ya lo hayáis iniciado aquí.</p>
     <section class="card" id="plan-summary" data-solo>${planSummaryHTML()}</section>
     <section class="card" data-solo>${planIncomesHTML()}</section>
 
@@ -1741,8 +1854,10 @@ function viewPlanDuo() {
 
     <section class="card" id="pots-card" data-solo>
       <div class="card-head"><h2 class="card-title">Bolsas</h2><span class="card-note num" data-bind="bags-total">${money0(round2(goalsTotal() + potsInfo().total))} apartados</span></div>
-      <p class="card-note" style="margin:-6px 0 6px">Dinero con destino. Las de pago se llenan cada mes al marcar el check; las demás las llenáis cuando queráis.</p>
+      <p class="card-note" style="margin:-6px 0 6px">Dinero que ya tiene destino.</p>
+      ${potCats().length ? '<div class="sub-title">Se aparta cada mes</div>' : ''}
       ${potCats().map((c) => `${planRow(c)}<div class="pot-meta" data-bind="pot-${c.id}">${potMetaHTML(c)}</div>`).join('')}
+      ${S.goals.length ? '<div class="sub-title">Ya apartado</div>' : ''}
       <div class="pot-list goal-list">${S.goals.map(goalRow).join('')}</div>
       <div data-bind="bags-free">${bagsFreeHTML()}</div>
       <div class="plat-links"><button class="link-btn" data-act="goal-new">+ Bolsa para algo</button><button class="link-btn" data-act="new-cat" data-group="${POT.id}">+ Bolsa de pago</button></div>
@@ -1797,10 +1912,11 @@ function viewHomeDuo() {
   if (!S.accounts.length) return `${head}<div class="content">${appBanners()}<div class="card empty"><h3>Vuestras cuentas</h3><p>Añadid las cuentas y lo que tenéis invertido. Con eso ya veis cuánto hay y dónde.</p><button class="btn" data-act="new-account">Añadir la primera</button></div></div>`;
   const active = activeAccounts(), archived = S.accounts.filter((a) => a.archived), m = moneyNow(), now = today(), nw = netWorth(now);
   const delta = round2(nw - netWorth(monthEnd(addMonths(currentYM(), -1))) - openedBetween(monthStart(currentYM()), now));
-  const inv = active.filter((a) => a.kind === 'inversion'), priv = inv.filter(isPrivate), plat = new Map();
+  const totals = blockTotals(now); for (const a of active.filter(toInvest)) { const v = value(a, now) ?? 0; totals[1] = round2(totals[1] - v); totals[2] = round2(totals[2] + v); }
+  const inv = active.filter((a) => a.kind === 'inversion' || toInvest(a)), priv = inv.filter(isPrivate), plat = new Map();
   for (const a of inv) if (!priv.includes(a)) { const k = platformOf(a); if (!plat.has(k)) plat.set(k, []); plat.get(k).push(a); }
   const sum = (list) => round2(list.reduce((s, a) => s + (value(a, now) ?? 0), 0));
-  const invCard = (name, list) => `<section class="card plat" style="--plat:${platColor(name)}"><div class="card-head">${platMark(name)}<h2 class="card-title">${esc(name)}</h2><b class="num">${money0(sum(list))}</b></div>${list.length === 1 && list[0].name === name ? `${list[0].purpose ? `<p class="card-note plat-use">${esc(list[0].purpose)}</p>` : ''}<div class="plat-links"><span class="card-note">${esc(list[0].type)}</span><button class="link-btn" data-act="account" data-id="${list[0].id}">Ver inversión</button></div>` : `<div class="list plat-list">${list.map(accountRow).join('')}</div>`}</section>`;
+  const invCard = (name, list) => `<section class="card plat" style="--plat:${platColor(name)}"><div class="card-head">${platMark(name)}<h2 class="card-title">${esc(name)}</h2><b class="num">${money0(sum(list))}</b></div>${list.length === 1 && list[0].name === name ? `${list[0].purpose ? `<p class="card-note plat-use">${esc(list[0].purpose)}</p>` : ''}<div class="plat-links"><span class="card-note">${toInvest(list[0]) ? 'Para invertir' : esc(list[0].type)}</span><button class="link-btn" data-act="account" data-id="${list[0].id}">${toInvest(list[0]) ? 'Ver cuenta' : 'Ver inversión'}</button></div>` : `<div class="list plat-list">${list.map(accountRow).join('')}</div>`}</section>`;
   const block = (name, total, text) => `<div class="block-head big"><span class="bh-name">${name}</span><span class="bh-total num">${money0(total)}</span></div>${text ? `<p class="block-desc">${text}</p>` : ''}`;
   const bags = S.goals.length + potsInfo().list.length;
   return `${head}
@@ -1810,10 +1926,11 @@ function viewHomeDuo() {
       <div class="hero-label">Vuestro dinero hoy</div>
       <div class="hero-value num">${money0(nw)}</div>
       <div class="hero-delta ${delta < 0 ? 'neg' : ''}">${delta ? `${money0(delta, { sign: true })} este mes` : 'Igual que al empezar el mes'}</div>
+      ${blockBar(totals)}${blockLegend(totals)}
       <div class="hero-two hero-three"><div><span>Líquido</span><b class="num">${money0(m.liquid)}</b></div><div><span>Disponible</span><b class="num">${money0(m.available)}</b></div><div><span>Invertido</span><b class="num">${money0(m.invested)}</b></div></div>
     </section>`, earnedSlide()], ['el resumen', 'cuánto habéis ganado'], 'caro-hero')}
-    ${block('Cuentas', m.liquid, `Disponible <b class="num">${money0(m.available)}</b>. El resto tiene un objetivo o es para invertir.`)}
-    ${active.filter((a) => a.kind === 'cuenta').map(accountCard).join('')}
+    ${block('Cuentas', m.liquid, `Disponible <b class="num">${money0(m.available)}</b>. El resto tiene un objetivo.`)}
+    ${active.filter((a) => a.kind === 'cuenta' && !toInvest(a)).map(accountCard).join('')}
     ${bags ? `${block('Bolsas', round2(goalsTotal() + potsInfo().total), `Quitando las bolsas, libre de verdad: <b class="num ${m.free < 0 ? 'neg' : ''}">${money0(m.free)}</b>.`)}${bagsHome()}` : ''}
     ${plat.size ? block('Invertido por plataforma', round2(m.invested - sum(priv)), '') : ''}
     ${[...plat].map(([name, list]) => invCard(name, list)).join('')}
@@ -1851,7 +1968,7 @@ function bagsHome() {
   if (layoutMode() === 'lista') return `<section class="card"><div class="card-head"><h2 class="card-title">Cada bolsa</h2><button class="link-btn" data-act="tab" data-tab="plan">Ir al Plan</button></div><div class="pot-list">${S.goals.map(goalRow).join('')}${pots.map(potLine).join('')}</div></section>`;
   const mini = (act, id, name, v, sub, ratio) => `<button class="card mini" data-act="${act}" data-id="${id}"><span class="mini-name">${esc(name)}</span><b class="num">${money0(v)}</b>${ratio === null ? '' : `<span class="meter"><span style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></span></span>`}<small>${esc(sub)}</small></button>`;
   const items = [...S.goals.map((g) => { const t = Number(g.target) || 0, a = acc(g.accountId); return [g.name, mini('goal-edit', g.id, g.name, g.saved, t ? `de ${money0(t)}` : a ? a.name : g.date ? `para ${whenText(g.date)}` : 'Sin meta', t ? g.saved / t : null)]; }),
-    ...pots.map((x) => [x.cat.name, mini('pot-edit', x.cat.id, x.cat.name, x.balance, `+${money0(x.monthly)} al mes`, null)])];
+    ...pots.map((x) => [x.cat.name, mini('pot-edit', x.cat.id, x.cat.name, x.balance, `${money0(x.monthly)} al mes${x.account ? ` en ${x.account.name}` : ''}`, null)])];
   return caroHTML('bolsas', items.map((x) => x[1]), items.map((x) => x[0]), 'caro-mini');
 }
 const platMark = (name) => { const w = name.trim().split(/\s+/); return `<i class="plat-mark" aria-hidden="true">${esc(w.length > 1 && /^[A-ZÁÉÍÓÚ]/.test(w[1]) ? w[0][0] + w[1][0] : name.slice(0, 2))}</i>`; };
@@ -1960,14 +2077,37 @@ function designSettingsHTML() {
       <div class="field"><span class="field-label">Aspecto</span>${segRow('set-theme', S.settings.theme || 'claro', [['claro', 'Claro'], ['oscuro', 'Oscuro'], ['auto', 'Como el móvil']], 'Aspecto')}${duo() ? '<p class="hint">En Personal se ve al revés, para que sepáis siempre dónde estáis.</p>' : ''}</div>
     </section>`;
 }
-/** Menú del botón + */
+/** Los tres puntos se convierten en + sin cambiar de sitio. El avance se guarda fuera del botón: si cambias rápido de pestaña, sigue desde donde iba */
+const FAB = { p: null, raf: 0 };
+function paintFab() {
+  const f = $('.dock .fab'); if (!f) return;
+  const k = 7 * FAB.p * FAB.p * (3 - 2 * FAB.p), w = (5 - 2.6 * FAB.p).toFixed(2), n = (v) => (v + 0.01).toFixed(2);
+  [`M5 12h${n(k)}`, `M12 ${(12 - k).toFixed(2)}v${n(2 * k)}`, `M19 12h-${n(k)}`].forEach((d, i) => { const p = f.querySelectorAll('path')[i]; p.setAttribute('d', d); p.setAttribute('stroke-width', w); });
+}
+function moveFab() {
+  if (!$('.dock .fab')) return;
+  const goal = () => UI.tab === 'movs' || addMenuOpen() ? 1 : 0;
+  if (FAB.p === null || calm() === 'auto' || document.hidden) { cancelAnimationFrame(FAB.raf); FAB.raf = 0; FAB.p = goal(); paintFab(); return; }
+  paintFab(); if (FAB.raf || FAB.p === goal()) return;
+  let last = performance.now();
+  const step = (now) => {
+    const g = goal(), by = Math.max(0, now - last) / 220; last = now;
+    FAB.p = g > FAB.p ? Math.min(g, FAB.p + by) : Math.max(g, FAB.p - by); paintFab();
+    FAB.raf = FAB.p === g ? 0 : requestAnimationFrame(step);
+  };
+  FAB.raf = requestAnimationFrame(step);
+}
+/** Menú de los tres puntos */
 function addMenuHTML() {
-  const item = (act, ic, label, extra = '') => `<button data-act="${act}" ${extra ? 'aria-disabled="true"' : ''}>${icon(ic)}<span>${label}</span>${extra}</button>`;
-  return `<button class="add-scrim" data-act="add-close" aria-label="Cerrar el menú" tabindex="-1"></button>
-    <div class="add-menu" role="menu">${item('new-tx', 'plus', personalSpace() ? 'Añadir movimiento personal' : 'Añadir movimiento')}${item('open-stats', 'pie', 'Ver estadísticas')}${item('soon', 'chart', 'Actualizar cartera de inversión', '<small>Pronto</small>')}</div>`;
+  return `<button class="add-scrim" data-act="add-close" aria-label="Cerrar el menú" tabindex="-1"></button><div class="add-menu" role="menu">${addMenuItems()}</div>`;
+}
+function addMenuItems() {
+  const item = (act, ic, label, sub = '', off = false) => `<button role="menuitem" data-act="${act}"${off ? ' disabled' : ''}>${icon(ic)}<span>${label}${sub ? `<em>${esc(sub)}</em>` : ''}</span></button>`;
+  const last = stepText(), total = changesTotal(sessionChanges());
+  return `${item('new-tx', 'plus', 'Añadir movimiento')}${item('open-stats', 'pie', 'Ver estadísticas')}${item('undo-last', 'undo', 'Deshacer el último movimiento', last || 'Nada que deshacer', !last)}${item('undo-session', 'rewind', 'Deshacer toda la sesión', total ? `${changesCount(total)} desde ${sinceText()}` : 'Nada que deshacer', !total)}`;
 }
 const addMenuOpen = () => !!$('.dock.open');
-function setAddMenu(open) { const d = $('.dock'); if (!d) return; d.classList.toggle('open', open); $('.fab', d)?.setAttribute('aria-expanded', String(open)); }
+function setAddMenu(open) { const d = $('.dock'); if (!d) return; if (open) $('.add-menu', d).innerHTML = addMenuItems(); d.classList.toggle('open', open); moveFab(); $('.fab', d)?.setAttribute('aria-expanded', String(open)); }
 
 /* ── Bienvenida ─────────────────────────────────────────── */
 function viewWelcome() {
@@ -2243,7 +2383,7 @@ function openTxForm(existing = null, preset = {}) {
     });
     const del = $('[data-del]', root);
     if (del) del.addEventListener('click', async () => {
-      if (await confirmSheet({ title: 'Eliminar movimiento', text: 'Se quitará de tus cuentas y de tus gastos. No se puede deshacer.', ok: 'Eliminar', danger: true })) {
+      if (await confirmSheet({ title: 'Eliminar movimiento', text: `Se quitará de tus cuentas y de tus gastos. ${duo() ? 'Hasta que cierres la app puedes deshacerlo en los tres puntos.' : 'No se puede deshacer.'}`, ok: 'Eliminar', danger: true })) {
         S.txns = S.txns.filter((x) => x.id !== existing.id); save(); render(); toast('Movimiento eliminado');
       }
     });
@@ -2653,7 +2793,7 @@ function pickImport() {
     }
     S = normalize(st); S.onboarded = true;
     UI.locked = false; UI.tab = 'inicio'; UI.month = currentYM();
-    await writeState(S); render(); toast('Copia recuperada');
+    startHistory(); await writeState(S); render(); toast('Copia recuperada');
   };
   input.click();
 }
@@ -2680,7 +2820,9 @@ document.addEventListener('click', async (e) => {
     case 'add-menu': setAddMenu(!addMenuOpen()); break;
     case 'open-stats': if (UI.tab !== 'stats') UI.backTo = UI.tab; UI.tab = 'stats'; render(); window.scrollTo(0, 0); break;
     case 'go-back': UI.tab = UI.backTo; render(); window.scrollTo(0, 0); break;
-    case 'soon': toast('Todavía no funciona. Llegará más adelante'); break;
+    case 'undo-last': { const what = stepText(); if (what) { undoStep(); afterUndo(`Deshecho. ${what}`); } break; }
+    case 'start-month': startMonth(); break;
+    case 'undo-session': undoSession(); break;
     case 'fold': toggleFold(el); break;
     case 'caro-go': caroGo(el); break;
     case 'space': UI.movWho = el.dataset.w; render(); window.scrollTo(0, 0); break;
@@ -2742,7 +2884,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'wipe': {
       if (await confirmSheet({ title: 'Borrar todos los datos', text: 'Se borrarán todas tus cuentas, movimientos, presupuesto y ajustes de este dispositivo. Si no tienes una copia de seguridad, no podrás recuperarlos.', ok: 'Borrar todo', danger: true })) {
-        S = freshState(); UI.tab = 'inicio'; UI.welcomeStep = 0; await writeState(S); render();
+        S = freshState(); startHistory(); UI.tab = 'inicio'; UI.welcomeStep = 0; await writeState(S); render();
       }
       break;
     }
@@ -2776,6 +2918,7 @@ async function boot() {
   if (S.settings.pinHash) UI.locked = true;
   const due = syncRentas();
   syncPots();
+  startHistory();
   wakeMole();
   render();
   if (due && !UI.locked) toast(`Se han apuntado ${due} cobros de intereses`);
