@@ -319,7 +319,8 @@ const goalsIn = (id) => S.goals.filter((g) => id === undefined || g.accountId ==
 const goalsTotal = (id) => round2(goalsIn(id).reduce((s, g) => s + (Number(g.saved) || 0), 0));
 const splitRows = () => S.split.filter((r) => acc(r.fromId) && acc(r.toId));
 /* Checks del Plan: valen desde que se apunta la primera nómina de un mes hasta que se apunta la del siguiente */
-const isPayroll = (t) => { const c = cat(t.categoryId); return t.type === 'ingreso' && t.amount > 0 && !!c && c.kind === 'ingreso' && /n[oó]mina|sueldo|salario/i.test(c.name); };
+const PAY_RE = /n[oó]mina|sueldo|salario/i;
+const isPayroll = (t) => { const c = cat(t.categoryId); return t.type === 'ingreso' && t.amount > 0 && !!c && c.kind === 'ingreso' && PAY_RE.test(c.name); };
 function payCycle() {
   let ym = '', at = 0;
   for (const t of S.txns) if (isPayroll(t)) { const m = ymOf(t.date), x = t.at || 0; if (m > ym) { ym = m; at = x; } else if (m === ym && x < at) at = x; }
@@ -386,6 +387,49 @@ function togglePlan(kind, id) {
   const a = acc(c.payAccountId);
   if (!a || a.archived) { openPayForm(c, true); return; }
   done({ ...base, type: 'gasto', accountId: a.id, categoryId: c.id, planId: c.id });
+}
+/* Ingresos del Plan: su check vale por mes natural. Es la nómina la que desmarca lo demás, así que no puede depender de sí misma */
+const incomeName = (k) => k === 'otros' ? 'Otros ingresos' : `Nómina de ${ownerName(k)}`;
+function incomeCat(k) {
+  const list = S.categories.filter((c) => c.kind === 'ingreso');
+  if (k === 'otros') return list.find((c) => /alquiler/i.test(c.name)) || list.find((c) => /^otros/i.test(c.name)) || null;
+  const name = ownerName(k).toLowerCase();
+  return list.find((c) => PAY_RE.test(c.name) && c.name.toLowerCase().includes(name)) || null;
+}
+function incomeState(k) {
+  const ym = currentYM(), list = S.txns.filter((t) => t.type === 'ingreso' && isCommon(t) && ymOf(t.date) === ym), goal = Number(planIncomes()[k]) || 0;
+  const tx = list.find((t) => t.planId === `inc-${k}`); if (tx) return { on: true, tx };
+  const c = incomeCat(k), done = c && !/^otros/i.test(c.name) ? round2(list.filter((t) => t.categoryId === c.id).reduce((x, t) => x + t.amount, 0)) : 0;
+  const on = k === 'otros' ? goal > 0 && done >= goal : done > 0;   // la nómina varía: con una apuntada basta
+  return { on, covered: on, done, left: round2(goal - done) };
+}
+function incomeTickHTML(k) {
+  if (k === 'otros' && !(Number(planIncomes().otros) > 0)) return '';
+  const on = incomeState(k).on;
+  return `<button class="tick" data-act="income-toggle" data-k="${k}" aria-pressed="${on}" aria-label="Marcar ${esc(incomeName(k))}">${on ? '✓' : ''}</button>`;
+}
+function addIncome(k, amount, accountId) {
+  let c = incomeCat(k); if (!c) { c = { id: uid(), kind: 'ingreso', name: incomeName(k), yield: false }; S.categories.push(c); }
+  const before = (payCycle() || {}).ym, rec = { id: uid(), type: 'ingreso', amount, date: today(), accountId, toAccountId: null, categoryId: c.id, note: '', at: Date.now(), planId: `inc-${k}` };
+  S.txns.push(rec);
+  afterCheck((payCycle() || {}).ym !== before ? 'Nómina apuntada. El Plan empieza de nuevo' : 'Hecho. Sumado en Movimientos', rec);
+}
+function toggleIncome(k) {
+  const st = incomeState(k);
+  if (st.tx) { S.txns = S.txns.filter((t) => t !== st.tx); afterCheck('Desmarcado. Quitado de Movimientos'); return; }
+  if (st.covered) { toast('Ya lo tienes apuntado en Movimientos'); return; }
+  const a = acc((S.plan.incomeAcc || {})[k]);
+  if (!(st.left > 0) || !a || a.archived) { openIncomeForm(k, true); return; }
+  addIncome(k, st.left, a.id);
+}
+/** Elegir en qué cuenta entra y, si la nómina varía, cuánto ha sido esta vez */
+function openIncomeForm(k, thenCheck = false) {
+  const list = activeAccounts().filter((a) => a.kind === 'cuenta'), goal = Number(planIncomes()[k]) || 0; let amount = 0;
+  if (!list.length) { toast('Primero añade una cuenta'); return; }
+  smallForm({ title: esc(incomeName(k)), submit: thenCheck ? 'Guardar y marcar' : 'Guardar', quiet: thenCheck, body: `${thenCheck ? `<div class="field"><label for="i-amount">¿Cuánto ha entrado?</label><input id="i-amount" class="input num" inputmode="decimal" value="${numInput(goal)}" placeholder="0,00"></div>` : ''}
+    <div class="field"><label for="i-acc">¿En qué cuenta entra?</label><select id="i-acc" class="input">${accOptions(list, (S.plan.incomeAcc || {})[k] || S.settings.cushionAccountId)}</select><p class="hint">Al marcar el check, el ingreso se suma en esta cuenta.</p></div>`,
+    read: (r) => { amount = thenCheck ? parseAmount($('#i-amount', r).value) : 0; return thenCheck && !(amount > 0) ? 'Escribe cuánto ha entrado.' : { id: $('#i-acc', r).value }; },
+    apply: (r) => { (S.plan.incomeAcc || (S.plan.incomeAcc = {}))[k] = r.id; }, then: thenCheck ? () => addIncome(k, amount, S.plan.incomeAcc[k]) : null });
 }
 function openPayForm(c, thenCheck = false) {
   const list = activeAccounts().filter((a) => a.kind === 'cuenta');
@@ -571,7 +615,7 @@ function contributedOf(list) {
    ════════════════════════════════════════════════════════════ */
 const DUO_GROUPS = [
   { id: 'fijos',     name: 'Gastos fijos' },
-  { id: 'variables', name: 'Gastos de vivir' },
+  { id: 'variables', name: 'Gastos variables' },
   { id: 'budget',    name: 'Budget' },
   { id: 'viajes',    name: 'Viajes' }
 ];
@@ -579,7 +623,7 @@ const groups = () => duo() ? DUO_GROUPS : GROUPS;
 const budgetCat = () => S.categories.find((c) => c.system === 'budget');
 const budgetKids = () => S.categories.filter((c) => c.kind === 'gasto' && c.group === 'budget' && c.system !== 'budget');
 const isTrip = (c) => duo() && !!c && c.group === 'viajes';
-/** Conceptos que se pasan de una cuenta a otra a primeros de mes: vivir, budget y viajes */
+/** Conceptos que se pasan de una cuenta a otra a primeros de mes: variables, budget y viajes */
 const isMoveConcept = (c) => duo() && !!c && c.kind === 'gasto' && ['variables', 'budget', 'viajes'].includes(c.group);
 /** De quién es este móvil */
 const me = () => (person(S.settings.me) || S.people[0] || { id: '' }).id;
@@ -610,7 +654,7 @@ function migrateDuo(st) {
   const g = st.goals.find((x) => x.cushion);
   if (g) { if (!st.settings.cushionAccountId) st.settings.cushionAccountId = g.accountId; st.goals = st.goals.filter((x) => !x.cushion); }
 }
-/** Colchón: meses de gastos fijos y de vivir, con sus bolsas de pago. Sin budget ni viajes */
+/** Colchón: meses de gastos fijos y variables, con sus bolsas de pago. Sin budget ni viajes */
 function cushionInfo() {
   const pt = planTotals(), months = S.settings.cushionMonths || 6, a = acc(S.settings.cushionAccountId);
   const month = round2((pt.groups.fijos || 0) + (pt.groups.variables || 0) + pt.pots), target = round2(month * months);
@@ -894,7 +938,7 @@ function render() {
     <div class="dock${two ? ' dock-two' : ''}">${two ? addMenuHTML() : ''}<nav class="tabbar" aria-label="Secciones"><div class="tabbar-inner" style="grid-template-columns:repeat(${tabs.length},1fr)">
       ${tabs.map(([id, label, ic]) => `<button class="tab${id === main ? ' tab-main' : ''}" data-act="tab" data-tab="${id}" ${UI.tab === id ? 'aria-current="page"' : ''}>${id === main ? `<span class="tab-ico">${icon(ic)}</span>` : icon(ic)}<span>${label}</span></button>`).join('')}
     </div></nav>${two ? fab : ''}</div>`;
-  makeFolds(); makeCaros();
+  makeCaros(); makeFolds();
   if (UI.tab === 'inicio') bindLineChart();
   if (UI.tab === 'stats') { bindLineChart(); bindEvoChart(); }
   if (UI.tab === 'plan') bindPlan();
@@ -1065,7 +1109,7 @@ function txRow(t) {
   if (t.type === 'gasto') {
     ico = `<span class="ico out">${icon('down')}</span>`; title = c ? c.name : isCommon(t) ? 'Gasto' : (t.note || 'Gasto personal'); amt = `<span class="row-amount num ${t.amount < 0 ? 'pos' : 'neg'}">${money(-t.amount, { sign: true })}</span>`; sub = a ? a.name : '';
     const g = c ? (isOtro(c) ? 'imprevisto' : c.group) : null;
-    if (g) tag = `<span class="tag tag-${g}">${{ fijos: 'Fijo', variables: duo() ? 'Vivir' : 'Variable', disfrutar: 'Disfrutar', budget: 'Budget', viajes: 'Viajes', imprevisto: 'Imprevisto', bolsas: 'Bolsa' }[g] || ''}</span>`;
+    if (g) tag = `<span class="tag tag-${g}">${{ fijos: 'Fijo', variables: 'Variable', disfrutar: 'Disfrutar', budget: 'Budget', viajes: 'Viajes', imprevisto: 'Imprevisto', bolsas: 'Bolsa' }[g] || ''}</span>`;
     if (isPot(c)) sub += ' · sale de tu bolsa';
   }
   else if (t.type === 'ingreso') { ico = `<span class="ico in">${icon('up')}</span>`; title = c ? c.name : isCommon(t) ? 'Ingreso' : (t.note || 'Dinero que pone'); amt = `<span class="row-amount num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount, { sign: true })}</span>`; sub = a ? a.name : ''; }
@@ -1273,8 +1317,8 @@ function viewAccounts() {
 const whenText = (d) => { const [y, m] = d.split('-').map(Number); return `${MONTHS[m - 1]} de ${y}`; };
 function pendingHTML() {
   const total = round2(S.pending.reduce((s, x) => s + x.amount, 0));
-  return `<section class="card" aria-label="Pendiente de cobrar" data-chip="Por cobrar">
-    <div class="card-head"><h2 class="card-title">Pendiente de cobrar</h2><button class="link-btn" data-act="pend-new">+ Añadir</button></div>
+  return `<section class="card" aria-label="Por cobrar" data-solo>
+    <div class="card-head"><h2 class="card-title">Por cobrar</h2><button class="link-btn" data-act="pend-new">+ Añadir</button></div>
     <p class="card-note" style="margin:-6px 0 8px">No cuenta en vuestro dinero hasta que llegue.</p>
     ${S.pending.length ? `<div class="pot-list">${S.pending.map((x) => `<button class="pot-line pot-btn" data-act="pend-edit" data-id="${x.id}"><div><b>${esc(x.name)}</b><small>${esc([x.when, duo() && person(x.who) ? ownerName(x.who) : ''].filter(Boolean).join(' · ') || 'sin fecha')}</small></div><span class="num ${x.amount < 0 ? 'neg' : ''}">${money(x.amount)}</span></button>`).join('')}</div>
     <div class="plat-lines num"><div><span>Total pendiente</span><b>${money(total)}</b></div></div>` : '<p class="card-note" style="margin:0">Nada pendiente.</p>'}
@@ -1417,9 +1461,10 @@ function planIncomes() {
 }
 function planIncomesHTML() {
   const o = planIncomes();
-  const row = (k, label) => `<div class="plan-row inc-row"><label class="name" for="inc-${k}">${label}</label><div class="plan-input"><input id="inc-${k}" class="num" inputmode="decimal" data-income="${k}" value="${numInput(o[k] || 0)}" placeholder="0"></div></div>`;
+  const where = (k) => { const a = acc((S.plan.incomeAcc || {})[k]); return `<button class="link-btn plan-acc" data-act="income-acc" data-k="${k}">${a ? `entra en ${esc(a.name)}` : 'Elegir cuenta'}</button>`; };
+  const row = (k, label) => `<div class="plan-row"><span data-bind="inc-tick-${k}">${incomeTickHTML(k)}</span><div class="name"><label for="inc-${k}">${label}</label>${where(k)}</div><div class="plan-input"><input id="inc-${k}" class="num" inputmode="decimal" data-income="${k}" value="${numInput(o[k] || 0)}" placeholder="0"></div></div>`;
   return `<div class="card-head"><h2 class="card-title">Ingresos netos al mes</h2></div>
-      ${S.people.map((p) => row(p.id, `Nómina de ${esc(p.name)}`)).join('')}${row('otros', 'Otros ingresos<small>Alquiler y lo demás que entra cada mes</small>')}
+      ${S.people.map((p) => row(p.id, `Nómina de ${esc(p.name)}`)).join('')}${row('otros', 'Alquiler y otros ingresos')}
       <div class="plat-lines num"><div><span>Entre los dos</span><b data-bind="income-total">${money(S.plan.income)}</b></div></div>`;
 }
 function planRow(c) {
@@ -1466,7 +1511,7 @@ function planSummaryHTML() {
   return `<div class="card-head"><h2 class="card-title">Resumen del mes</h2></div>
     <div class="summary-rows num">
       <div><span>Ingresos</span><b>${money(pt.income)}</b></div>
-      ${groups().map((g) => `<div><span class="muted">${g.name}</span><span>−${money(pt.groups[g.id]).replace('−', '')}</span></div>`).join('')}
+      ${groups().map((g) => `<div><span class="muted">${g.id === 'viajes' ? 'Traspaso a viajes' : g.name}</span><span>−${money(pt.groups[g.id]).replace('−', '')}</span></div>`).join('')}
       <div><span class="muted">Bolsas</span><span>−${money(pt.pots).replace('−', '')}</span></div>
       <div><span class="muted">${duo() ? 'Inversión' : 'Aportaciones'}</span><span>−${money(pt.contrib).replace('−', '')}</span></div>
       <div class="total"><span>Margen sin asignar</span><b class="${pt.margin < 0 ? 'neg' : ''}">${money(pt.margin)}</b></div>
@@ -1538,7 +1583,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.14.0</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.15.0</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1554,7 +1599,7 @@ const layoutMode = () => S.settings.layout || (duo() ? 'carrusel' : 'lista');
 const sectionsOf = (root) => Array.from(root.children).filter((el) => el.matches('.card') && el.querySelector(':scope > .card-head .card-title'));
 const isFolded = (key) => !!(S.settings.folds || {})[key];
 function makeFolds() {
-  const box = $('.content'); if (!box || UI.tab === 'ajustes' || layoutMode() !== 'lista') return;
+  const box = $('.content'); if (!box || UI.tab === 'ajustes' || (layoutMode() !== 'lista' && !(duo() && UI.tab === 'plan'))) return;
   sectionsOf(box).forEach((card) => {
     const title = card.querySelector(':scope > .card-head .card-title'); if (title.querySelector('.fold-btn')) return;
     const key = `${UI.tab}:${title.textContent.trim()}`, shut = isFolded(key);
@@ -1574,12 +1619,12 @@ function makeCaros() {
   const box = $('.content'); if (!box) return;
   if (layoutMode() === 'carrusel' && ['inicio', 'plan', 'stats'].includes(UI.tab)) {
     const ok = new Set(sectionsOf(box)), runs = []; let run = [];
-    for (const el of Array.from(box.children)) { if (ok.has(el)) run.push(el); else { runs.push(run); run = []; } }
+    for (const el of Array.from(box.children)) { if (ok.has(el) && el.dataset.solo === undefined) run.push(el); else { runs.push(run); run = []; } }
     runs.push(run);
     runs.filter((x) => x.length > 1).forEach((cards, n) => {
       const names = cards.map((c) => c.dataset.chip || c.querySelector('.card-title').textContent.trim()), tabs = UI.tab !== 'inicio';
       const el = document.createElement('div'), track = document.createElement('div');
-      el.className = `caro${tabs ? ' caro-tabs' : ''}`; el.dataset.caro = `${UI.tab}:${n}`; track.className = 'caro-track';
+      el.className = `caro${tabs ? ' caro-tabs' : ''}${duo() && UI.tab === 'plan' ? ' caro-near' : ''}`; el.dataset.caro = `${UI.tab}:${n}`; track.className = 'caro-track';
       cards[0].before(el); track.append(...cards);
       if (tabs) el.insertAdjacentHTML('beforeend', `<div class="caro-chips">${names.map((t, i) => `<button type="button" class="chip" data-act="caro-go" data-i="${i}">${esc(t)}</button>`).join('')}</div>`);
       el.append(track); if (!tabs) el.insertAdjacentHTML('beforeend', dotsNav(names));
@@ -1614,31 +1659,62 @@ function bindCaro(el) {
     }
     settled = cur;
   };
+  dragCaro(track);
   track.scrollLeft = slidePos(track, Math.min(UI.caro[key] || 0, slides.length - 1));
   update(); settled = cur;
   track.addEventListener('scroll', () => { update(); clearTimeout(timer); timer = setTimeout(settle, 140); }, { passive: true });
   if ('ResizeObserver' in window) { const ro = new ResizeObserver(() => { if (!el.isConnected) ro.disconnect(); else if (chips) update(); }); slides.forEach((s) => ro.observe(s)); }
 }
+/** Con el dedo el carrusel ya se desliza solo; con el ratón hay que arrastrarlo */
+function dragCaro(track) {
+  let x0 = 0, from = 0, start = 0, on = false, timer = null;
+  const slides = Array.from(track.children), near = (x) => slides.reduce((b, s, k) => Math.abs(slidePos(track, k) - x) < Math.abs(slidePos(track, b) - x) ? k : b, 0);
+  const move = (e) => {
+    const dx = e.clientX - x0;
+    if (!on) { if (Math.abs(dx) < 7) return; on = true; clearTimeout(timer); track.classList.add('dragging'); window.getSelection()?.removeAllRanges(); }
+    track.scrollLeft = from - dx;
+  };
+  const up = (e) => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+    if (!on) return; on = false;
+    const dx = e.clientX - x0; let i = near(track.scrollLeft);
+    if (i === start && Math.abs(dx) > 36) i = Math.max(0, Math.min(slides.length - 1, start + (dx < 0 ? 1 : -1)));
+    track.scrollTo({ left: slidePos(track, i), behavior: calm() });
+    timer = setTimeout(() => track.classList.remove('dragging'), calm() === 'auto' ? 0 : 450);
+    const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };   // soltar tras arrastrar no es un toque
+    window.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => window.removeEventListener('click', stop, true), 0);
+  };
+  track.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || e.target.closest('input, select, textarea')) return;
+    x0 = e.clientX; from = track.scrollLeft; start = near(from);
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  });
+  track.addEventListener('dragstart', (e) => e.preventDefault());
+}
 function caroGo(btn) { const track = $('.caro-track', btn.closest('.caro')); track.scrollTo({ left: slidePos(track, Number(btn.dataset.i)), behavior: calm() }); }
 
 /* ── Plan entre dos ─────────────────────────────────────── */
+const planSpend = () => round2(['fijos', 'variables', 'budget'].reduce((s, g) => s + groupBudget(g), 0));
+const planMoves = () => round2(groupBudget('viajes') + splitRows().reduce((s, r) => s + r.amount, 0));
 function viewPlanDuo() {
   const b = budgetCat(), kids = budgetKids(), of = (g) => S.categories.filter((c) => c.kind === 'gasto' && c.group === g && c.system !== 'budget');
   const headOf = (g, name) => `<div class="card-head"><h2 class="card-title">${name}</h2><span class="card-note num" data-bind="group-${g}">${money(groupBudget(g))} al mes</span></div>`;
   return `${topbar('Plan', 'Vuestro plan común de cada mes')}
   <div class="content">
-    <p class="card-note plan-note">Marca cada cosa cuando la hagas y se apuntará sola en Movimientos. Al apuntar la nómina del mes, los checks se desmarcan para empezar de nuevo.</p>
-    <section class="card" id="plan-summary" data-chip="Resumen">${planSummaryHTML()}</section>
-    <section class="card" data-chip="Ingresos">${planIncomesHTML()}</section>
+    <p class="card-note plan-note">Marca cada cosa cuando la hagas: lo que entra se suma, los gastos se restan y los traspasos pasan de una cuenta a otra. Con la nómina del mes se desmarcan los gastos y los traspasos.</p>
+    <section class="card" id="plan-summary" data-solo>${planSummaryHTML()}</section>
+    <section class="card" data-solo>${planIncomesHTML()}</section>
 
+    <div class="block-head big"><span class="bh-name">Gastos</span><span class="bh-total num" data-bind="spend-total">${money0(planSpend())}</span></div>
+    <p class="block-desc">Fijos, variables y budget, al mes.</p>
     <section class="card" data-chip="Fijos">${headOf('fijos', 'Gastos fijos')}
       ${of('fijos').map(planRow).join('')}
       <button class="link-btn" data-act="new-cat" data-group="fijos" style="margin-top:10px">+ Añadir gasto fijo</button>
     </section>
 
-    <section class="card" data-chip="Vivir">${headOf('variables', 'Gastos de vivir')}
+    <section class="card" data-chip="Variables">${headOf('variables', 'Gastos variables')}
       ${of('variables').map((c) => planRow(c) + progressHTML(c)).join('')}
-      <button class="link-btn" data-act="new-cat" data-group="variables" style="margin-top:10px">+ Añadir gasto de vivir</button>
+      <button class="link-btn" data-act="new-cat" data-group="variables" style="margin-top:10px">+ Añadir gasto variable</button>
     </section>
 
     <section class="card" id="budget-card">${headOf('budget', 'Budget')}
@@ -1649,15 +1725,17 @@ function viewPlanDuo() {
       <button class="link-btn" data-act="new-cat" data-group="budget" style="margin-top:10px">+ Añadir categoría</button>
     </section>
 
+    <div class="block-head big"><span class="bh-name">Traspasos</span><span class="bh-total num" data-bind="move-total">${money0(planMoves())}</span></div>
+    <p class="block-desc">No son gastos: el dinero pasa de una cuenta a otra.</p>
     <section class="card">${headOf('viajes', 'Viajes')}
-      <p class="card-note" style="margin:-6px 0 6px">Se pasa a primeros de mes y se guarda para viajar. Lo que gastáis en el día a día no sale de aquí, sale del budget.</p>
+      <p class="card-note" style="margin:-6px 0 6px">Se pasa a primeros de mes y se guarda para viajar. El día a día sale del budget.</p>
       ${of('viajes').map(planRow).join('')}
       <button class="link-btn" data-act="new-cat" data-group="viajes" style="margin-top:10px">+ Añadir</button>
     </section>
 
     ${splitHTML()}
 
-    <section class="card" id="pots-card">
+    <section class="card" id="pots-card" data-solo>
       <div class="card-head"><h2 class="card-title">Bolsas</h2><span class="card-note num" data-bind="bags-total">${money0(round2(goalsTotal() + potsInfo().total))} apartados</span></div>
       <p class="card-note" style="margin:-6px 0 6px">Dinero con destino. Las de pago se llenan cada mes al marcar el check; las demás las llenáis cuando queráis.</p>
       ${potCats().map((c) => `${planRow(c)}<div class="pot-meta" data-bind="pot-${c.id}">${potMetaHTML(c)}</div>`).join('')}
@@ -1666,7 +1744,7 @@ function viewPlanDuo() {
       <div class="plat-links"><button class="link-btn" data-act="goal-new">+ Bolsa para algo</button><button class="link-btn" data-act="new-cat" data-group="${POT.id}">+ Bolsa de pago</button></div>
     </section>
 
-    <section class="card" id="cushion" data-chip="Colchón">${cushionHTML()}</section>
+    <section class="card" id="cushion" data-solo>${cushionHTML()}</section>
     ${pendingHTML()}
   </div>`;
 }
@@ -1692,7 +1770,7 @@ function bagsFreeHTML() {
 function duoCushionHTML() {
   const c = cushionInfo(), cuentas = activeAccounts().filter((a) => a.kind === 'cuenta'), ratio = c.target > 0 ? c.have / c.target : 0;
   return `<div class="card-head"><h2 class="card-title">Colchón de emergencia</h2><span class="card-note num">${money0(c.target)}</span></div>
-    <p class="card-note" style="margin:-6px 0 10px">${c.months} meses de gastos fijos, gastos de vivir y bolsas de pago: ${money(c.month)} al mes. El budget y los viajes quedan fuera.</p>
+    <p class="card-note" style="margin:-6px 0 10px">${c.months} meses de gastos fijos, gastos variables y bolsas de pago: ${money(c.month)} al mes. El budget y los viajes quedan fuera.</p>
     <div class="two"><div class="field"><label for="cu-m">Meses</label><select class="input" id="cu-m" data-cushion>${[3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => `<option value="${m}" ${m === c.months ? 'selected' : ''}>${m} meses</option>`).join('')}</select></div>
     <div class="field"><label for="cu-a">Está en</label><select class="input" id="cu-a" data-cushion-acc>${accOptions(cuentas, S.settings.cushionAccountId, 'Elige')}</select></div></div>
     ${c.a && c.target > 0 ? `<div class="meter ${ratio >= 1 ? '' : ratio >= 0.5 ? 'warn' : 'over'}" style="margin-top:12px"><span style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></span></div>
@@ -1715,7 +1793,7 @@ function viewHomeDuo() {
   if (!S.accounts.length) return `${head}<div class="content">${appBanners()}<div class="card empty"><h3>Vuestras cuentas</h3><p>Añadid las cuentas y lo que tenéis invertido. Con eso ya veis cuánto hay y dónde.</p><button class="btn" data-act="new-account">Añadir la primera</button></div></div>`;
   const active = activeAccounts(), archived = S.accounts.filter((a) => a.archived), m = moneyNow(), now = today(), nw = netWorth(now);
   const delta = round2(nw - netWorth(monthEnd(addMonths(currentYM(), -1))) - openedBetween(monthStart(currentYM()), now));
-  const inv = active.filter((a) => a.kind === 'inversion'), priv = inv.filter((a) => /privad/i.test(a.type)), plat = new Map();
+  const inv = active.filter((a) => a.kind === 'inversion'), priv = inv.filter(isPrivate), plat = new Map();
   for (const a of inv) if (!priv.includes(a)) { const k = platformOf(a); if (!plat.has(k)) plat.set(k, []); plat.get(k).push(a); }
   const sum = (list) => round2(list.reduce((s, a) => s + (value(a, now) ?? 0), 0));
   const invCard = (name, list) => `<section class="card plat" style="--plat:${platColor(name)}"><div class="card-head">${platMark(name)}<h2 class="card-title">${esc(name)}</h2><b class="num">${money0(sum(list))}</b></div>${list.length === 1 && list[0].name === name ? `${list[0].purpose ? `<p class="card-note plat-use">${esc(list[0].purpose)}</p>` : ''}<div class="plat-links"><span class="card-note">${esc(list[0].type)}</span><button class="link-btn" data-act="account" data-id="${list[0].id}">Ver inversión</button></div>` : `<div class="list plat-list">${list.map(accountRow).join('')}</div>`}</section>`;
@@ -1735,10 +1813,23 @@ function viewHomeDuo() {
     ${bags ? `${block('Bolsas', round2(goalsTotal() + potsInfo().total), `Quitando las bolsas, libre de verdad: <b class="num ${m.free < 0 ? 'neg' : ''}">${money0(m.free)}</b>.`)}${bagsHome()}` : ''}
     ${plat.size ? block('Invertido por plataforma', round2(m.invested - sum(priv)), '') : ''}
     ${[...plat].map(([name, list]) => invCard(name, list)).join('')}
-    ${priv.length ? `${block('Inversión privada', sum(priv), '')}${priv.map((a) => invCard(a.name, [a])).join('')}` : ''}
+    ${priv.length ? `${block('Inversión privada', sum(priv), '')}${priv.map(privCard).join('')}` : ''}
     <button class="add-in-block" data-act="new-account">${icon('plus')}<span>Añadir cuenta o inversión</span></button>
     ${archived.length ? `<div class="block-head"><span class="bh-name muted">Cerradas</span></div><div class="list">${archived.map(accountRow).join('')}</div>` : ''}
   </div>`;
+}
+/** Inversión privada: cuándo acaba y la rentabilidad prevista en total. Lo previsto no suma en el patrimonio hasta cobrarlo */
+const isPrivate = (a) => isInv(a) && /privad/i.test(a.type || '');
+function privInfo(a) {
+  const v = book(a, today()) ?? a.initial, rate = Number(a.yieldTotal) || 0, left = a.ends ? (Number(a.ends.slice(0, 4)) - Number(today().slice(0, 4))) * 12 + Number(a.ends.slice(5)) - Number(today().slice(5, 7)) : null;
+  return { rate, gain: round2(v * rate), total: round2(v * (1 + rate)), when: a.ends ? whenText(a.ends) : '', left: left === null ? '' : left < 0 ? 'Ya ha acabado' : left === 0 ? 'Acaba este mes' : `${left === 1 ? 'Queda 1 mes' : `Quedan ${left} meses`}` };
+}
+function privCard(a) {
+  const p = privInfo(a);
+  return `<section class="card plat" style="--plat:${platColor(a.name)}" aria-label="${esc(a.name)}"><div class="card-head">${platMark(a.name)}<h2 class="card-title">${esc(a.name)}</h2><b class="num">${money0(value(a, today()) ?? 0)}</b></div>
+    ${a.purpose ? `<p class="card-note plat-use">${esc(a.purpose)}</p>` : ''}
+    ${p.when || p.rate ? `<div class="summary-rows num priv-rows"><div><span class="muted">Acaba</span><b>${p.when || 'Sin fecha'}</b></div>${p.rate ? `<div><span class="muted">Rentabilidad prevista</span><b class="pos">${pct(p.rate, 0)} · ${money0(p.gain, { sign: true })}</b></div><div><span class="muted">Al acabar tendríais</span><b>${money0(p.total)}</b></div>` : ''}</div>` : '<p class="card-note" style="margin:0">Poned cuándo acaba y qué rentabilidad dará.</p>'}
+    <div class="plat-links"><span class="card-note">${p.left || 'Inversión privada'}</span><button class="link-btn" data-act="account" data-id="${a.id}">Ver inversión</button></div></section>`;
 }
 function earnedSlide() {
   const e = earned(UI.earnPeriod), income = Number(S.plan.income) || 0;
@@ -1823,6 +1914,19 @@ const MOLE = `<svg class="mole" viewBox="0 0 120 120" aria-hidden="true">
   </g>
   <path d="M4 120c4-14 15-19 25-17 7-8 21-9 31-5 11-5 25-3 31 5 11-2 21 4 25 17z" fill="#8B6A4A"/><path d="M22 112l6-3M52 108l7 2M86 111l7-3" stroke="#6E4B35" stroke-width="3" stroke-linecap="round"/>
 </svg>`;
+/* El mismo topo, contento: ojos cerrados de risa, boca abierta y brazos arriba */
+const MOLE_HAPPY = MOLE.replace('<path d="M49 69q11 -7 22 0" stroke="#4A2F20" stroke-width="3" fill="none" stroke-linecap="round"/>', '<path d="M47 66h26c0 9-6 14-13 14s-13-5-13-14z" fill="#7A2E2A" stroke="#4A2F20" stroke-width="2.5" stroke-linejoin="round"/><path d="M53 76q7-5 14 0-3 4-7 4t-7-4z" fill="#F08F8A"/>')
+  .replace('<circle cx="46" cy="47" r="3.4" fill="#241710"/><circle cx="74" cy="47" r="3.4" fill="#241710"/>', '<path d="M40 49q6-8 12 0M68 49q6-8 12 0" stroke="#241710" stroke-width="3.4" fill="none" stroke-linecap="round"/><g fill="#E58A8A" opacity="0.75"><circle cx="37" cy="57" r="4"/><circle cx="83" cy="57" r="4"/></g>')
+  .replace('<path d="M38 39l13 5M82 39l-13 5" stroke="#3A2418" stroke-width="4" stroke-linecap="round"/>', '')
+  .replace('<g fill="#E9CDAF" stroke="#6E4B35" stroke-width="2"><path d="M20 103c-3-11 3-19 11-18s11 10 7 19z"/><path d="M100 103c3-11-3-19-11-18s-11 10-7 19z"/></g>', '<g class="mole-arms"><path d="M33 86L15 62M87 86l18-24" stroke="#6E4B35" stroke-width="12" stroke-linecap="round"/><circle cx="14" cy="59" r="8" fill="#E9CDAF"/><circle cx="106" cy="59" r="8" fill="#E9CDAF"/></g>');
+function celebrate(small) {
+  $('.party')?.remove();
+  const still = calm() === 'auto', colors = ['#C9A84C', '#E9CF7C', '#8A9A4B', '#56652E', '#F5EEDC', '#B5603A'], r = (a, b) => a + Math.random() * (b - a), el = document.createElement('div');
+  const bits = still ? '' : Array.from({ length: 80 }, (_, i) => `<i style="left:${r(-4, 100).toFixed(1)}%;width:${r(6, 11).toFixed(0)}px;height:${r(9, 17).toFixed(0)}px;background:${colors[i % colors.length]};--x:${r(-70, 70).toFixed(0)}px;--r:${r(-900, 900).toFixed(0)}deg;animation-delay:${r(0, 0.7).toFixed(2)}s;animation-duration:${r(1.7, 2.9).toFixed(2)}s${i % 3 ? '' : ';border-radius:50%'}"></i>`).join('');
+  el.className = 'party'; el.setAttribute('role', 'status');
+  el.innerHTML = `<div class="party-card">${MOLE_HAPPY}<b>¡Gracias!</b><small>${small}</small></div><div class="confetti" aria-hidden="true">${bits}</div>`;
+  document.body.append(el); setTimeout(() => el.classList.add('bye'), 3000); setTimeout(() => el.remove(), 3500);
+}
 const MOLE_LINES = ['¡Eh, tú! ¿Te crees que no me entero?', '¡Alto ahí! Aquí abajo se oye todo.', '¡Otra vez yo! Y otra vez tú.', '¡Un momento, listillo! Hablemos de dinero.'];
 function moleHTML() {
   if (!duo()) return '';
@@ -1839,7 +1943,7 @@ function wakeMole() { if (duo() && debtTotal(me()) > 0) { UI.mole = 'open'; UI.m
 function payDebts() {
   const list = debtsOf(me()); if (!list.length) return;
   list.forEach((d, i) => S.txns.push({ id: uid(), type: 'ingreso', amount: d.amount, date: today(), accountId: d.a.id, toAccountId: null, categoryId: null, note: 'Repuesto', who: me(), at: Date.now() + i }));
-  UI.mole = 'mini'; UI.month = currentYM(); save(); render(); toast('Repuesto. Apuntado en lo personal');
+  UI.mole = 'mini'; UI.month = currentYM(); save(); render(); celebrate('Repuesto y apuntado en lo personal');
 }
 const segRow = (act, val, opts, label) => `<div class="seg seg-who" role="group" aria-label="${label}">${opts.map(([k, l]) => `<button data-act="${act}" data-w="${k}" aria-pressed="${val === k}">${esc(l)}</button>`).join('')}</div>`;
 function designSettingsHTML() {
@@ -2197,6 +2301,8 @@ function openAccountForm(existing = null, preset = {}) {
         ${a.block === 1 ? `<div class="field"><label for="a-use">¿Para qué es?</label><select id="a-use" class="input">${CUENTA_USES.map((u) => `<option value="${u.id}" ${u.id === a.use ? 'selected' : ''}>${u.name}</option>`).join('')}</select>
               <p class="hint">${useOf(a).desc}.</p></div>` : ''}
         ${a.id && a.kind === 'inversion' && !isR ? `<div class="field"><label for="a-block">Pilar</label><select id="a-block" class="input">${BLOCKS.map((b) => `<option value="${b.id}" ${b.id === a.block ? 'selected' : ''}>${b.id} · ${b.name}</option>`).join('')}</select></div>` : ''}
+        ${isPrivate(a) && !isR ? `<div class="two"><div class="field"><label for="a-ends">Cuándo acaba</label><input id="a-ends" type="month" class="input" value="${esc(a.ends || '')}"></div>
+          <div class="field"><label for="a-yield">Rentabilidad en total</label><input id="a-yield" class="input num" inputmode="decimal" value="${a.yieldTotal ? numInput(a.yieldTotal * 100) : ''}" placeholder="En %, opcional"></div></div>` : ''}
         ${flow ? '' : used ? `<p class="hint" style="font-size:12px;color:var(--ink-3)">${isR ? 'Capital' : 'Saldo inicial'}: ${money(a.initial)} desde el ${shortDate(a.start)}. Para corregir el saldo, apunta un movimiento.</p>` : `
         <div class="two">
           <div class="field"><label for="a-initial">${a.kind === 'cuenta' ? 'Saldo' : isR ? 'Capital invertido' : 'Lo que has aportado'}</label><input id="a-initial" class="input num" inputmode="decimal" value="${a.initial === '' ? '' : numInput(a.initial)}" placeholder="0,00"></div>
@@ -2226,6 +2332,7 @@ function openAccountForm(existing = null, preset = {}) {
     const keep = () => {
       a.name = $('#a-name', root).value;
       for (const k of ['platform', 'purpose', 'owner', 'avail']) if ($(`#a-${k}`, root)) a[k] = $(`#a-${k}`, root).value;
+      if ($('#a-ends', root)) { const e = $('#a-ends', root).value, y = parseAmount($('#a-yield', root).value || '0'); a.ends = /^\d{4}-\d{2}$/.test(e) ? e : ''; a.yieldTotal = isFinite(y) && y > 0 ? round2(y * 100) / 10000 : 0; }
       if ($('#a-use', root)) { a.use = $('#a-use', root).value; if (a.kind === 'cuenta') a.type = useOf(a).name; }
       if ($('#a-block', root)) a.block = Number($('#a-block', root).value);
       if ($('#a-type', root)) {
@@ -2296,6 +2403,7 @@ function openAccountForm(existing = null, preset = {}) {
       const rentas = isR ? { rate: a.rentas.rate, end: a.rentas.end, every: a.rentas.every, payAmount: a.rentas.every ? round2(a.rentas.payAmount) : 0, payAccountId: a.rentas.every ? a.rentas.payAccountId : null, paidUntil: existing && existing.rentas ? existing.rentas.paidUntil : null } : null;
       const extra = { platform: a.kind === 'inversion' ? (a.platform || '').trim() : '', purpose: (a.purpose || '').trim(), owner: a.owner || '' };
       if (duo() && a.kind === 'cuenta') extra.avail = availMode(a);
+      if (isPrivate(a) && !isR) { extra.ends = a.ends || ''; extra.yieldTotal = a.yieldTotal || 0; }
       if (existing) {
         // si cambia el nombre de la cuenta, lo invertido en ella la sigue
         if (existing.kind === 'cuenta') for (const x of S.accounts) if (x.platform && x.platform === existing.name) x.platform = a.name.trim();
@@ -2364,8 +2472,8 @@ function openAccountDetail(id) {
       </div>
       ${info.matured && Math.abs(v) > 0.009 ? `<div class="banner" style="margin-top:12px"><p><b>Ya ha vencido</b>Cuando te devuelvan el dinero, pásalo a una de tus cuentas para que tu patrimonio cuadre.</p></div><button class="btn gold block" data-matured style="margin-top:10px">Pasar ${money0(v)} a una cuenta</button>` : ''}`;
   } else if (isInv(a)) {
-    const inv = book(a, now) ?? a.initial, g = gainTo(a, now);
-    invHTML = `<div class="tiles" style="grid-template-columns:1fr 1fr;margin-top:12px">
+    const inv = book(a, now) ?? a.initial, g = gainTo(a, now), p = isPrivate(a) ? privInfo(a) : null;
+    invHTML = `${p && (p.when || p.rate) ? `<div class="summary-rows num" style="margin-top:12px">${p.when ? `<div><span class="muted">Acaba</span><b>${p.when}</b></div>` : ''}${p.rate ? `<div><span class="muted">Rentabilidad prevista</span><b>${pct(p.rate, 0)} · ${money0(p.gain, { sign: true })}</b></div>` : ''}</div>` : ''}<div class="tiles" style="grid-template-columns:1fr 1fr;margin-top:12px">
       <div class="tile"><div class="tile-label">Aportado</div><div class="tile-value num">${money0(inv)}</div></div>
       <div class="tile"><div class="tile-label">Rentabilidad</div><div class="tile-value num ${g < 0 ? 'neg' : ''}">${money0(g, { sign: true })}${inv > 0 ? ` <small style="font-size:12px">${pct(g / inv)}</small>` : ''}</div></div></div>
       <p class="card-note" style="margin:10px 0 0">${vals.length ? `Valor actualizado el ${shortDate(vals[0].date)}.` : 'Aún no has actualizado su valor: se muestra lo aportado.'}</p>
@@ -2476,6 +2584,7 @@ function bindPlan() {
     if (duo()) {
       for (const c of S.categories) { const el = $(`[data-bind="prog-${c.id}"]`); if (el) el.innerHTML = budgetMonthly(c) > 0 ? progressBody(c, budgetMonthly(c)) : ''; }
       $('[data-bind="bags-free"]').innerHTML = bagsFreeHTML();
+      $('[data-bind="spend-total"]').textContent = money0(planSpend()); $('[data-bind="move-total"]').textContent = money0(planMoves());
     }
     makeFolds();
   };
@@ -2484,7 +2593,7 @@ function bindPlan() {
   $$('[data-income]').forEach((el) => el.addEventListener('input', () => {
     const o = planIncomes(); o[el.dataset.income] = val(el);
     S.plan.income = round2(Object.values(o).reduce((x, v) => x + (Number(v) || 0), 0));
-    $('[data-bind="income-total"]').textContent = money(S.plan.income); save(); refresh();
+    $('[data-bind="income-total"]').textContent = money(S.plan.income); $(`[data-bind="inc-tick-${el.dataset.income}"]`).innerHTML = incomeTickHTML(el.dataset.income); save(); refresh();
   }));
   $$('[data-cat]').forEach((el) => el.addEventListener('input', () => { const c = cat(el.dataset.cat); if (c) { c.budget = val(el); save(); refresh(); } }));
   $$('[data-contrib]').forEach((el) => el.addEventListener('input', () => { S.plan.contrib[el.dataset.contrib] = val(el); save(); refresh(); }));
@@ -2585,6 +2694,8 @@ document.addEventListener('click', async (e) => {
     case 'pend-paid': { const x = S.pending.find((y) => y.id === el.dataset.id); if (x) { closeSheet(); openTxForm(null, { type: 'ingreso', amount: x.amount, note: x.name, pendingId: x.id }); } break; }
     case 'plan-toggle': togglePlan(el.dataset.kind, el.dataset.id); break;
     case 'plan-acc': { const c = cat(el.dataset.id); if (c) (isMoveConcept(c) ? openMoveForm : openPayForm)(c); break; }
+    case 'income-toggle': toggleIncome(el.dataset.k); break;
+    case 'income-acc': openIncomeForm(el.dataset.k); break;
     case 'split-new': openSplitForm(); break;
     case 'split-edit': { const r = S.split.find((x) => x.id === el.dataset.id); if (r) openSplitForm(r); break; }
     case 'split-toggle': { const r = S.split.find((x) => x.id === el.dataset.id); if (r) toggleSplit(r); break; }

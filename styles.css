@@ -464,7 +464,6 @@ select.input { background-image: linear-gradient(45deg, transparent 50%, var(--o
 .plan-row { grid-template-columns: 30px 1fr 112px; }
 .plan-acc { display: block; font-size: 12px; font-weight: 500; color: var(--ink-3); padding: 2px 0 0; text-align: left; }
 .plan-note { margin: 0 4px; }
-.inc-row { grid-template-columns: 1fr 112px; }
 
 /* ── v1.14: cristal, claro y oscuro ── */
 :root {
@@ -703,6 +702,32 @@ button.list-row:active { background: var(--well); }
 .mole-mini b { color: var(--bad); }
 @keyframes mole-in { from { transform: translateY(-24px) scale(0.97); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes mole-up { from { transform: translateY(90px); } to { transform: none; } }
+
+/* v1.15: secciones del Plan, arrastre con ratón y topo contento */
+.card[data-solo] > .card-head .card-title { font-size: 22px; letter-spacing: -0.02em; }
+.caro-near .caro-chips { position: static; }
+.priv-rows { margin-top: 2px; }
+.priv-rows .pos { color: var(--good); }
+@media (pointer: fine) { .caro-track { cursor: grab; } }
+.caro-track.dragging { scroll-snap-type: none; cursor: grabbing; -webkit-user-select: none; user-select: none; }
+.party { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; pointer-events: none; overflow: hidden; transition: opacity 0.45s; }
+.party.bye { opacity: 0; }
+.party-card { display: flex; flex-direction: column; align-items: center; text-align: center; max-width: 290px; padding: 24px 30px 22px; border-radius: 34px; background: var(--surface); box-shadow: 0 24px 60px rgba(10, 12, 4, 0.40); }
+.party-card .mole { width: 168px; height: 168px; }
+.party-card b { font-size: 36px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; color: var(--title); margin-top: 10px; }
+.party-card small { font-size: 13px; font-weight: 500; color: var(--ink-2); margin-top: 6px; }
+.confetti { position: absolute; inset: 0; }
+.confetti i { position: absolute; top: -24px; border-radius: 2px; opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .party-card { animation: party-in 0.42s cubic-bezier(0.3, 1.5, 0.5, 1); }
+  .party-card .mole-body { animation: mole-jump 0.5s 0.2s ease-in-out 5 alternate; }
+  .party-card .mole-arms { animation: mole-wave 0.25s 0.2s ease-in-out 10 alternate; transform-origin: 60px 90px; }
+  .confetti i { animation: confetti 2.4s linear both; }
+}
+@keyframes party-in { from { transform: scale(0.6); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes mole-jump { from { transform: translateY(5px); } to { transform: translateY(-9px); } }
+@keyframes mole-wave { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
+@keyframes confetti { 0% { opacity: 1; transform: none; } 85% { opacity: 1; } 100% { opacity: 0; transform: translate3d(var(--x), 106vh, 0) rotate(var(--r)); } }
 
 @media (min-width: 600px) { .caro { margin: 0 -20px; } .caro-track { padding-left: 20px; padding-right: 20px; scroll-padding: 0 20px; } }
 /* Si el sistema pide menos transparencia, el cristal se vuelve casi sólido */
