@@ -460,3 +460,8 @@ select.input { background-image: linear-gradient(45deg, transparent 50%, var(--o
 .check { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; }
 .check input { width: 20px; height: 20px; accent-color: var(--olive); }
 .plat-links { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; }
+/* ── v1.13: checks del plan ── */
+.plan-row { grid-template-columns: 30px 1fr 112px; }
+.plan-acc { display: block; font-size: 12px; font-weight: 500; color: var(--ink-3); padding: 2px 0 0; text-align: left; }
+.plan-note { margin: 0 4px; }
+.inc-row { grid-template-columns: 1fr 112px; }

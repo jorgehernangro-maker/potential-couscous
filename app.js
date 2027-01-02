@@ -179,7 +179,7 @@ function defaultCategories() {
 }
 function freshState() {
   return {
-    v: 7,
+    v: 8,
     created: today(),
     onboarded: false,
     settings: { name: '', cushionMonths: 6, pinHash: null, lastBackup: null, backupSnooze: null, installHintHidden: false, lastAccount: {}, pots: {} },
@@ -204,6 +204,8 @@ function normalize(s) {
   out.settings.pots = out.settings.pots && typeof out.settings.pots === 'object' ? out.settings.pots : {};
   out.plan = { ...base.plan, ...(s.plan || {}) };
   out.plan.contrib = { ...base.plan.contrib, ...((s.plan || {}).contrib || {}) };
+  out.plan.incomes = { ...((s.plan || {}).incomes || {}) };   // entre dos: { persona: nómina, otros }
+  out.plan.routes = { ...((s.plan || {}).routes || {}) };
   for (const k of ['accounts', 'valuations', 'categories', 'txns', 'people', 'goals', 'split', 'pending']) if (!Array.isArray(out[k])) out[k] = base[k];
   if (!out.categories.length) out.categories = defaultCategories();
   // v7: de 4 bloques a 3 pilares. Jubilación (2) y Crecimiento (3) → 2; Rentas (4) → 3
@@ -251,7 +253,9 @@ function normalize(s) {
   }
   delete out.settings.travel;
   out.categories.forEach(toMonthly);
-  out.v = 7;
+  // v8: lo que va a cada bolsa se marca en el Plan; deja de sumarse solo cada mes
+  if (out.v < 8) for (const p of Object.values(out.settings.pots)) if (Array.isArray(p.history)) p.history = p.history.filter((h) => h.ym !== currentYM());
+  out.v = 8;
   return out;
 }
 
@@ -310,12 +314,99 @@ const goalsIn = (id) => S.goals.filter((g) => id === undefined || g.accountId ==
 const goalsTotal = (id) => round2(goalsIn(id).reduce((s, g) => s + (Number(g.saved) || 0), 0));
 function freeIn(a) { return round2((value(a, today()) ?? 0) - goalsTotal(a.id) - potsInAccount(a.id).reduce((s, x) => s + x.balance, 0)); }
 const splitRows = () => S.split.filter((r) => acc(r.fromId) && acc(r.toId));
-const splitTx = (r, ym = currentYM()) => S.txns.find((t) => t.splitId === r.id && ymOf(t.date) === ym);
+/* Checks del Plan: valen desde que se apunta la primera nómina de un mes hasta que se apunta la del siguiente */
+const isPayroll = (t) => { const c = cat(t.categoryId); return t.type === 'ingreso' && t.amount > 0 && !!c && c.kind === 'ingreso' && /n[oó]mina|sueldo|salario/i.test(c.name); };
+function payCycle() {
+  let ym = '', at = 0;
+  for (const t of S.txns) if (isPayroll(t)) { const m = ymOf(t.date), x = t.at || 0; if (m > ym) { ym = m; at = x; } else if (m === ym && x < at) at = x; }
+  return ym ? { ym, at } : null;
+}
+/** ¿Se ha apuntado en el mes del Plan en curso? Sin nóminas apuntadas, cuenta el mes natural */
+function inCycle(t, p = payCycle()) { return p ? (t.at || 0) > p.at : ymOf(t.date) === currentYM(); }
+const planTx = (id) => { const p = payCycle(); return S.txns.find((t) => t.planId === id && inCycle(t, p)); };
+const splitTx = (r) => planTx(r.id);
+/** Lo ya apuntado a mano de un concepto en el mes del Plan */
+function planSpent(c) {
+  const p = payCycle(), ids = new Set([c.id]);
+  if (c.whole) for (const x of S.categories) if (x.kind === 'gasto' && x.group === c.group && !x.budget) ids.add(x.id);
+  return round2(S.txns.reduce((s, t) => s + (t.type === 'gasto' && isCommon(t) && ids.has(t.categoryId) && !t.planId && inCycle(t, p) ? t.amount : 0), 0));
+}
+function contribInCycle(b) { const p = payCycle(); return contributedOf(S.txns.filter((t) => inCycle(t, p)))[b]; }
+/** Estado de cada check: { tx } si lo marcó el Plan, { covered } si ya estaba apuntado a mano */
+function checkState(kind, id) {
+  const tx = planTx(kind === 'contrib' ? `contrib-${id}` : id);
+  if (tx) return { on: true, tx };
+  if (kind === 'contrib') { const goal = Number(S.plan.contrib[id]) || 0, done = contribInCycle(id); return { on: goal > 0 && done >= goal, covered: goal > 0 && done >= goal, left: round2(goal - Math.max(0, done)), done }; }
+  const c = cat(id), goal = budgetMonthly(c);
+  if (isPot(c)) return { on: false, left: goal, done: 0 };
+  const done = planSpent(c);
+  return { on: goal > 0 && done >= goal, covered: goal > 0 && done >= goal, left: round2(goal - Math.max(0, done)), done };
+}
+function tickHTML(kind, id, name) {
+  const goal = kind === 'contrib' ? Number(S.plan.contrib[id]) || 0 : budgetMonthly(cat(id));
+  if (!(goal > 0)) return '';
+  const on = checkState(kind, id).on;
+  return `<button class="tick" data-act="plan-toggle" data-kind="${kind}" data-id="${id}" aria-pressed="${on}" aria-label="Marcar ${esc(name)}">${on ? '✓' : ''}</button>`;
+}
+function planAccHTML(c) {
+  if (!(budgetMonthly(c) > 0)) return '';
+  const a = acc(c.payAccountId);
+  return `<button class="link-btn plan-acc" data-act="plan-acc" data-id="${c.id}">${a ? `desde ${esc(a.name)}` : 'Elegir cuenta'}</button>`;
+}
+function afterCheck(msg, rec) { if (rec) UI.month = ymOf(rec.date); save(); const y = window.scrollY; render(); window.scrollTo(0, y); toast(msg); }
+function togglePlan(kind, id) {
+  const st = checkState(kind, id);
+  if (st.tx) { S.txns = S.txns.filter((t) => t !== st.tx); afterCheck('Desmarcado. Quitado de Movimientos'); return; }
+  if (st.covered) { toast('Ya lo tienes apuntado en Movimientos'); return; }
+  const base = { id: uid(), amount: st.left, date: today(), toAccountId: null, categoryId: null, note: '', at: Date.now() };
+  const done = (rec) => { S.txns.push(rec); afterCheck(st.done > 0 ? `Apuntados ${money(st.left)}. Ya llevabas ${money(st.done)}` : 'Hecho. Apuntado en Movimientos', rec); };
+  if (kind === 'contrib') {
+    const r = S.plan.routes[id], from = r && acc(r.fromId), to = r && acc(r.toId);
+    if (!from || from.archived || !to || to.archived || to.block !== Number(id)) { openRouteForm(id); return; }
+    const rec = { ...base, type: 'traspaso', accountId: from.id, toAccountId: to.id, planId: `contrib-${id}`, note: 'Aportación del mes' };
+    if (isInv(to)) rec.inv = true;
+    done(rec); return;
+  }
+  const c = cat(id);
+  if (isPot(c)) {
+    syncPots(); const p = S.settings.pots[c.id], a = p && acc(p.accountId);
+    if (!a) { toast('Elige antes en qué cuenta la guardas'); openPotForm(c); return; }
+    done({ ...base, type: 'bolsa', accountId: a.id, categoryId: c.id, planId: c.id }); return;
+  }
+  const a = acc(c.payAccountId);
+  if (!a || a.archived) { openPayForm(c, true); return; }
+  done({ ...base, type: 'gasto', accountId: a.id, categoryId: c.id, planId: c.id });
+}
+function openPayForm(c, thenCheck = false) {
+  const list = activeAccounts().filter((a) => a.kind === 'cuenta');
+  if (!list.length) { toast('Primero añade una cuenta'); return; }
+  smallForm({ title: esc(c.name), submit: thenCheck ? 'Guardar y marcar' : 'Guardar', quiet: thenCheck, body: `<div class="field"><label for="c-pay">¿De qué cuenta sale?</label><select id="c-pay" class="input">${accOptions(list, c.payAccountId || S.settings.lastAccount.gasto)}</select><p class="hint">Al marcar el check, el gasto se apunta en esta cuenta.</p></div>`,
+    read: (r) => $('#c-pay', r).value ? { payAccountId: $('#c-pay', r).value } : 'Elige una cuenta.',
+    apply: (r) => { c.payAccountId = r.payAccountId; }, then: thenCheck ? () => togglePlan('cat', c.id) : null });
+}
+function openRouteForm(b) {
+  const block = BLOCKS.find((x) => x.id === Number(b)), froms = activeAccounts().filter((a) => a.kind === 'cuenta'), tos = activeAccounts().filter((a) => a.block === Number(b) && isAside(a));
+  if (!froms.length || !tos.length) { toast(`Añade antes en Cuentas dónde va lo de ${block.name}`); return; }
+  const r0 = S.plan.routes[b] || {};
+  smallForm({ title: `Aportar a ${block.name}`, submit: 'Guardar y marcar', quiet: true, body: `<div class="field"><label for="r-from">Sale de</label><select id="r-from" class="input">${accOptions(froms, r0.fromId)}</select></div>
+    <div class="field"><label for="r-to">Va a</label><select id="r-to" class="input">${accOptions(tos, r0.toId)}</select></div>`,
+    read: (r) => { const o = { fromId: $('#r-from', r).value, toId: $('#r-to', r).value }; return o.fromId === o.toId ? 'Elige dos cuentas distintas.' : o; },
+    apply: (r) => { S.plan.routes[b] = r; }, then: () => togglePlan('contrib', b) });
+}
+/** Editar lo apuntado en una bolsa desde Movimientos */
+function openPotMove(t) {
+  const c = cat(t.categoryId);
+  smallForm({ title: `A la bolsa${c ? ` de ${esc(c.name)}` : ''}`, existing: t, body: `<p class="hint" style="margin:0">El dinero no cambia de cuenta: queda apartado para cuando toque pagar.</p>
+    <div class="two"><div class="field"><label for="b-amount">Importe</label><input id="b-amount" class="input num" inputmode="decimal" value="${numInput(t.amount)}"></div><div class="field"><label for="b-date">Fecha</label><input id="b-date" type="date" class="input" value="${t.date}"></div></div>`,
+    read: (r) => { const amount = parseAmount($('#b-amount', r).value), date = $('#b-date', r).value; return !(amount > 0) ? 'Escribe un importe mayor que cero.' : !date ? 'Elige la fecha.' : { amount, date }; },
+    apply: (r) => Object.assign(t, r), remove: () => { S.txns = S.txns.filter((x) => x !== t); } });
+}
 
 /** Efecto de un movimiento sobre una cuenta */
 function flowOf(t, accId) {
   if (t.type === 'gasto') return t.accountId === accId ? -t.amount : 0;
   if (t.type === 'ingreso') return t.accountId === accId ? t.amount : 0;
+  // 'bolsa': el dinero se aparta, pero no cambia de cuenta
   if (t.type === 'traspaso') return (t.toAccountId === accId ? t.amount : 0) - (t.accountId === accId ? t.amount : 0);
   return 0;
 }
@@ -454,9 +545,10 @@ function planTotals() {
 /** La liquidez general es de donde sale el dinero; lo demás (colchón, objetivos, inversiones) es lo apartado */
 const isAside = (a) => !!a && !(a.block === 1 && (a.use || 'liquidez') === 'liquidez');
 /** Aportado en el mes a cada pilar: lo que entra en lo apartado menos lo que sale */
-function contributedIn(ym) {
+const contributedIn = (ym) => contributedOf(txIn(ym));
+function contributedOf(list) {
   const out = { 1: 0, 2: 0, 3: 0 };
-  for (const t of txIn(ym)) {
+  for (const t of list) {
     if (t.type !== 'traspaso') continue;
     const from = acc(t.accountId), to = acc(t.toAccountId);
     if (isAside(to)) out[to.block] = round2(out[to.block] + t.amount);
@@ -503,7 +595,8 @@ function defaultPotAccount() {
   const used = Object.values(S.settings.pots || {}).map((p) => acc(p.accountId)).find((a) => a && !a.archived);
   return used || activeAccounts().find((a) => a.block === 1 && a.use === 'liquidez') || activeAccounts().find((a) => a.block === 1) || null;
 }
-/* Bolsas: cada mes se suma su parte (importe al mes, o al año ÷ 12) y se restan los pagos de esa categoría */
+/* Bolsas: se suma su parte al marcar el check del Plan (importe al mes, o al año ÷ 12) y se restan los pagos de esa categoría.
+   history guarda lo que se sumaba solo hasta la versión 1.12 */
 function syncPots() {
   const pots = S.settings.pots || (S.settings.pots = {});
   const cur = currentYM(), ids = new Set();
@@ -519,11 +612,6 @@ function syncPots() {
       changed = true;
     }
     const before = JSON.stringify(p);
-    const last = p.history.length ? p.history[p.history.length - 1] : null;
-    // el mes en curso usa siempre el importe actual; los pasados quedan como estaban
-    if (last && last.ym === cur) last.amount = amt;
-    let next = last ? addMonths(last.ym, 1) : p.start;
-    while (next <= cur) { p.history.push({ ym: next, amount: amt }); next = addMonths(next, 1); }
     if (p.accountId && !acc(p.accountId)) p.accountId = null;
     if (JSON.stringify(p) !== before) changed = true;
   }
@@ -533,7 +621,7 @@ function syncPots() {
 function potInfo(c, d = today()) {
   const p = S.settings.pots && S.settings.pots[c.id];
   if (!p) return null;
-  const added = p.history.filter((h) => h.ym <= ymOf(d)).reduce((s, h) => s + h.amount, 0);
+  const added = p.history.filter((h) => h.ym <= ymOf(d)).reduce((s, h) => s + h.amount, 0) + S.txns.filter((x) => x.type === 'bolsa' && x.categoryId === c.id && x.date <= d).reduce((s, x) => s + x.amount, 0);
   const spent = S.txns.filter((x) => x.type === 'gasto' && x.categoryId === c.id && x.date >= monthStart(p.start) && x.date <= d).reduce((s, x) => s + x.amount, 0);
   return { cat: c, balance: round2((p.initial || 0) + added - spent), monthly: budgetMonthly(c), account: acc(p.accountId), added: round2(added), spent: round2(spent), pot: p };
 }
@@ -545,6 +633,7 @@ function potsInfo(d = today()) {
 function potsSetAside(fromYM, toYM) {
   let s = 0;
   for (const c of potCats()) { const p = S.settings.pots && S.settings.pots[c.id]; if (p) for (const h of p.history) if (h.ym >= fromYM && h.ym <= toYM) s += h.amount; }
+  for (const t of S.txns) if (t.type === 'bolsa' && ymOf(t.date) >= fromYM && ymOf(t.date) <= toYM) s += t.amount;
   return round2(s);
 }
 function potsInAccount(id, d = today()) { return potsInfo(d).list.filter((x) => x.account && x.account.id === id); }
@@ -839,7 +928,7 @@ function installBanner() {
 /* ── Movimientos ────────────────────────────────────────── */
 function viewMovs() {
   const list = txIn(UI.month)
-    .filter((t) => UI.movFilter === 'todos' || t.type === UI.movFilter)
+    .filter((t) => UI.movFilter === 'todos' || t.type === UI.movFilter || (UI.movFilter === 'traspaso' && t.type === 'bolsa'))
     .filter((t) => !duo() || UI.movWho === 'todos' || (UI.movWho === 'comun' ? isCommon(t) : t.who === UI.movWho))
     .sort((a, b) => (b.date.localeCompare(a.date)) || ((b.at || 0) - (a.at || 0)));
   const byDay = {};
@@ -872,6 +961,7 @@ function txRow(t) {
     if (isPot(c)) sub += ' · sale de tu bolsa';
   }
   else if (t.type === 'ingreso') { ico = `<span class="ico in">${icon('up')}</span>`; title = c ? c.name : isCommon(t) ? 'Ingreso' : (t.note || 'Dinero que pone'); amt = `<span class="row-amount num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount, { sign: true })}</span>`; sub = a ? a.name : ''; }
+  else if (t.type === 'bolsa') { ico = `<span class="ico tr">${icon('wallet')}</span>`; title = c ? c.name : 'Bolsa'; tag = '<span class="tag tag-bolsas">A la bolsa</span>'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = a ? `apartado en ${a.name}` : ''; }
   else if (t.inv) { ico = `<span class="ico tr">${icon('chart')}</span>`; title = 'Inversión'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = `${a ? a.name : '?'} → ${to ? to.name : '?'}`; if (to) tag = `<span class="tag tag-inv">${BLOCKS.find((b) => b.id === to.block).name}</span>`; }
   else { ico = `<span class="ico tr">${icon('swap')}</span>`; title = 'Traspaso'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = `${a ? a.name : '?'} → ${to ? to.name : '?'}`; }
   if (!isCommon(t)) { tag = `<span class="tag tag-pers">${esc(ownerName(t.who))}</span>`; if (t.type === 'ingreso') sub += ' · dinero que pone'; }
@@ -1029,7 +1119,7 @@ function viewStats() {
       const fromYM = isYear ? `${UI.statsYear}-${pad(Math.min(R.firstM || 1, 12))}` : UI.month, toYM = isYear ? `${UI.statsYear}-${pad(R.lastM || 12)}` : UI.month;
       const rows = potCats().map((c) => {
         const p = S.settings.pots && S.settings.pots[c.id];
-        const put = p ? round2(p.history.filter((h) => h.ym >= fromYM && h.ym <= toYM).reduce((s2, h) => s2 + h.amount, 0)) : 0;
+        const put = round2((p ? p.history.filter((h) => h.ym >= fromYM && h.ym <= toYM).reduce((s2, h) => s2 + h.amount, 0) : 0) + S.txns.filter((t) => t.type === 'bolsa' && t.categoryId === c.id && t.date >= R.from && t.date <= R.to).reduce((s2, t) => s2 + t.amount, 0));
         const paid = round2(S.txns.filter((t) => t.type === 'gasto' && t.categoryId === c.id && t.date >= R.from && t.date <= R.to).reduce((s2, t) => s2 + t.amount, 0));
         const info = potInfo(c);
         return { c, put, paid, info };
@@ -1143,14 +1233,14 @@ function pendingHTML() {
   </section>`;
 }
 const accOptions = (list, val, none) => `${none ? `<option value="">${none}</option>` : ''}${list.map((a) => `<option value="${a.id}" ${a.id === val ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
-function smallForm({ title, body, existing, read, apply, remove, extra = '' }) {
+function smallForm({ title, body, existing, read, apply, remove, extra = '', submit = 'Guardar', quiet = false, then = null }) {
   openSheet(`<div class="sheet-head"><h2>${title}</h2>${closeBtn()}</div><form class="form" id="small-form" novalidate>${body}
-    <p class="form-error" id="s-err" hidden></p><button class="btn block" type="submit">Guardar</button>${extra}${existing ? '<button class="btn danger block" type="button" data-del>Eliminar</button>' : ''}</form>`, (root) => {
-    const done = (msg) => { save(); closeSheet(); const y = window.scrollY; render(); window.scrollTo(0, y); toast(msg); };
+    <p class="form-error" id="s-err" hidden></p><button class="btn block" type="submit">${submit}</button>${extra}${existing ? '<button class="btn danger block" type="button" data-del>Eliminar</button>' : ''}</form>`, (root) => {
+    const done = (msg) => { save(); closeSheet(); const y = window.scrollY; render(); window.scrollTo(0, y); if (!quiet) toast(msg); };
     $('#small-form', root).addEventListener('submit', (e) => {
       e.preventDefault(); const r = read(root);
       if (typeof r === 'string') { const el = $('#s-err', root); el.textContent = r; el.hidden = false; return; }
-      apply(r); done('Guardado');
+      apply(r); done('Guardado'); if (then) then();
     });
     $('[data-del]', root)?.addEventListener('click', () => { remove(); done('Eliminado'); });
   });
@@ -1185,8 +1275,8 @@ function openPendingForm(x0 = null) {
 function splitHTML() {
   const rows = splitRows(), done = rows.filter((r) => splitTx(r)).length;
   return `<section class="card" aria-label="Reparto del mes">
-    <div class="card-head"><h2 class="card-title">Reparto de ${MONTHS[Number(currentYM().slice(5)) - 1]}</h2><button class="link-btn" data-act="split-new">+ Añadir</button></div>
-    <p class="card-note" style="margin:-6px 0 8px">Haced cada traspaso en el banco y marcadlo aquí: se apunta solo en Movimientos.</p>
+    <div class="card-head"><h2 class="card-title">Reparto del mes</h2><button class="link-btn" data-act="split-new">+ Añadir</button></div>
+    <p class="card-note" style="margin:-6px 0 8px">Traspasos que hacéis en el banco cada mes.</p>
     ${rows.length ? `<div class="pot-list">${rows.map((r) => { const tx = splitTx(r); return `<div class="pot-line split-line"><button class="tick" data-act="split-toggle" data-id="${r.id}" aria-pressed="${!!tx}" aria-label="Marcar ${esc(acc(r.toId).name)}">${tx ? '✓' : ''}</button><button class="split-main" data-act="split-edit" data-id="${r.id}"><b>${esc(acc(r.toId).name)}</b><small>desde ${esc(acc(r.fromId).name)}${r.note ? ` · ${esc(r.note)}` : ''}</small></button><span class="num">${money0(tx ? tx.amount : r.amount)}</span></div>`; }).join('')}</div>
     <div class="plat-lines num"><div><span>${done} de ${rows.length} hechos</span><b>${money(round2(rows.reduce((s, r) => s + r.amount, 0)))}</b></div></div>` : '<p class="card-note" style="margin:0">Añadid cuánto va cada mes de una cuenta a otra.</p>'}
   </section>`;
@@ -1206,9 +1296,10 @@ function openSplitForm(r0 = null) {
 }
 function toggleSplit(r) {
   const tx = splitTx(r);
+  let rec = null;
   if (tx) { S.txns = S.txns.filter((t) => t !== tx); }
-  else { const to = acc(r.toId), rec = { id: uid(), type: 'traspaso', amount: r.amount, date: today(), accountId: r.fromId, toAccountId: r.toId, categoryId: null, note: r.note || 'Reparto del mes', at: Date.now(), splitId: r.id }; if (isInv(to)) rec.inv = true; S.txns.push(rec); }
-  save(); const y = window.scrollY; render(); window.scrollTo(0, y); toast(tx ? 'Traspaso quitado de Movimientos' : 'Hecho. Apuntado en Movimientos');
+  else { const to = acc(r.toId); rec = { id: uid(), type: 'traspaso', amount: r.amount, date: today(), accountId: r.fromId, toAccountId: r.toId, categoryId: null, note: r.note || 'Reparto del mes', at: Date.now(), planId: r.id }; if (isInv(to)) rec.inv = true; S.txns.push(rec); }
+  afterCheck(tx ? 'Desmarcado. Quitado de Movimientos' : 'Hecho. Apuntado en Movimientos', rec);
 }
 function accountRow(a) {
   const now = today();
@@ -1235,11 +1326,12 @@ function viewPlan() {
   const cm = contributedIn(currentYM());
   return `${topbar('Plan', duo() ? 'Vuestro presupuesto común de cada mes' : 'Tu presupuesto de cada mes')}
   <div class="content">
+    <p class="card-note plan-note">Marca cada cosa cuando la hagas y se apuntará sola en Movimientos. Al apuntar la nómina del mes, los checks se desmarcan para empezar de nuevo.</p>
     ${duo() ? splitHTML() : ''}
     <section class="card">
-      <div class="field"><label for="plan-income">Ingresos netos al mes</label>
+      ${duo() ? planIncomesHTML() : `<div class="field"><label for="plan-income">Ingresos netos al mes</label>
         <div class="plan-input"><input id="plan-income" class="input num" inputmode="decimal" data-plan="income" value="${numInput(S.plan.income)}" placeholder="0,00" style="text-align:left;font-size:18px;font-weight:700"></div>
-        <p class="hint">Lo que te entra limpio en la cuenta. Si cobras pagas extra, suma todo el año y divídelo entre 12.</p></div>
+        <p class="hint">Lo que te entra limpio en la cuenta. Si cobras pagas extra, suma todo el año y divídelo entre 12.</p></div>`}
     </section>
 
     ${GROUPS.map((g) => `<section class="card">
@@ -1250,7 +1342,7 @@ function viewPlan() {
 
     <section class="card" id="pots-card">
       <div class="card-head"><h2 class="card-title">${POT.name}</h2><span class="card-note num" data-bind="group-${POT.id}">${money(groupBudget(POT.id))} al mes</span></div>
-      <p class="card-note" style="margin:-6px 0 6px">No son gastos del mes. Cada mes se aparta su parte en la cuenta que elijas y, el mes que pagas, se resta de su bolsa. Elige <b>Al mes</b> o <b>Al año</b>: si pones lo que pagas al año, la app lo reparte en 12 meses.</p>
+      <p class="card-note" style="margin:-6px 0 6px">No son gastos del mes. Al marcar el check se aparta su parte en la cuenta que elijas y, el mes que pagas, se resta de su bolsa. Elige <b>Al mes</b> o <b>Al año</b>: si pones lo que pagas al año, la app lo reparte en 12 meses.</p>
       ${potCats().map((c) => `${planRow(c)}<div class="pot-meta" data-bind="pot-${c.id}">${potMetaHTML(c)}</div>`).join('')}
       <button class="link-btn" data-act="new-cat" data-group="${POT.id}" style="margin-top:10px">+ Añadir bolsa</button>
     </section>
@@ -1258,6 +1350,7 @@ function viewPlan() {
     <section class="card">
       <div class="card-head"><h2 class="card-title">Aportaciones al mes</h2><span class="card-note">Lo que quieres apartar en cada pilar</span></div>
       ${BLOCKS.map((b) => `<div class="plan-row">
+        <span data-bind="tick-contrib-${b.id}">${tickHTML('contrib', b.id, b.name)}</span>
         <div class="name"><span class="dot" style="background:${b.hex};display:inline-block;margin-right:6px"></span>${b.name}<small class="num">${cm[b.id] < 0 ? `Este mes has sacado ${money(-cm[b.id])}` : `Este mes llevas ${money(cm[b.id])}`}</small></div>
         <div class="plan-input"><input class="num" inputmode="decimal" data-contrib="${b.id}" value="${numInput(S.plan.contrib[b.id])}" placeholder="0" aria-label="Aportación a ${b.name}"></div>
       </div>`).join('')}
@@ -1268,12 +1361,27 @@ function viewPlan() {
     <section class="card" id="cushion">${cushionHTML()}</section>
   </div>`;
 }
+/** Entre dos: la nómina de cada uno y lo demás que entra. El plan usa la suma */
+function planIncomes() {
+  const o = S.plan.incomes || (S.plan.incomes = {});
+  if (!Object.keys(o).length && S.plan.income) o.otros = S.plan.income;
+  return o;
+}
+function planIncomesHTML() {
+  const o = planIncomes();
+  const row = (k, label) => `<div class="plan-row inc-row"><label class="name" for="inc-${k}">${label}</label><div class="plan-input"><input id="inc-${k}" class="num" inputmode="decimal" data-income="${k}" value="${numInput(o[k] || 0)}" placeholder="0"></div></div>`;
+  return `<div class="card-head"><h2 class="card-title">Ingresos netos al mes</h2></div>
+      ${S.people.map((p) => row(p.id, `Nómina de ${esc(p.name)}`)).join('')}${row('otros', 'Otros ingresos<small>Alquiler y lo demás que entra cada mes</small>')}
+      <div class="plat-lines num"><div><span>Entre los dos</span><b data-bind="income-total">${money(S.plan.income)}</b></div></div>`;
+}
 function planRow(c) {
   if (!isPot(c)) return `<div class="plan-row">
-        <div class="name">${esc(c.name)}</div>
+        <span data-bind="tick-${c.id}">${tickHTML('cat', c.id, c.name)}</span>
+        <div class="name">${esc(c.name)}<span data-bind="pay-${c.id}">${planAccHTML(c)}</span></div>
         <div class="plan-input"><input class="num" inputmode="decimal" data-cat="${c.id}" value="${numInput(c.budget)}" placeholder="0" aria-label="Importe al mes de ${esc(c.name)}"></div>
       </div>`;
   return `<div class="plan-row">
+        <span data-bind="tick-${c.id}">${tickHTML('cat', c.id, c.name)}</span>
         <div class="name">${esc(c.name)}
           <div class="freq-seg" role="group" aria-label="Importe de ${esc(c.name)}"><button data-act="freq-set" data-id="${c.id}" data-f="mes" aria-pressed="${c.freq !== 'año'}">Al mes</button><button data-act="freq-set" data-id="${c.id}" data-f="año" aria-pressed="${c.freq === 'año'}">Al año</button></div>
           ${c.freq === 'año' ? `<small class="num" data-bind="mon-${c.id}">${money(budgetMonthly(c))} al mes</small>` : ''}</div>
@@ -1282,7 +1390,7 @@ function planRow(c) {
 }
 function potMetaHTML(c) {
   const x = potInfo(c);
-  if (!x) return `<span class="muted">Pon cuánto quieres apartar y empezará a llenarse.</span>`;
+  if (!x) return `<span class="muted">Pon cuánto quieres apartar y márcala cada mes.</span>`;
   return `<span>Llevas <b class="num ${x.balance < 0 ? 'neg' : ''}">${money(x.balance)}</b>${x.account ? ` · en ${esc(x.account.name)}` : ' · <span class="neg">elige la cuenta</span>'}</span><button class="link-btn" data-act="pot-edit" data-id="${c.id}">Ajustar</button>`;
 }
 function openPotForm(c) {
@@ -1379,7 +1487,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.12.0</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.13.0</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1635,18 +1743,20 @@ function openTxForm(existing = null, preset = {}) {
       if (t.type === 'inversion') rec.inv = true;
       if (personal) { rec.who = t.who; rec.categoryId = null; }
       if (existing && existing.approx && existing.date === rec.date) rec.approx = true;
-      if (existing && existing.splitId && isMove) rec.splitId = existing.splitId;
+      if (existing && existing.planId && existing.type === rec.type && existing.categoryId === rec.categoryId) rec.planId = existing.planId;
       if (preset.pendingId) S.pending = S.pending.filter((x) => x.id !== preset.pendingId);
       if (existing && existing.srcId && rec.type === 'ingreso') { rec.auto = true; rec.srcId = existing.srcId; }
       const dst = isMove ? acc(rec.toAccountId) : null;
       if (dst && rec.date < dst.start && canStartEarlier(dst)) dst.start = rec.date;
+      const cycle = (payCycle() || {}).at, checks = S.txns.some((x) => x.planId && inCycle(x)), twice = !existing && rec.type === 'gasto' && !personal && planTx(rec.categoryId);
       if (existing) S.txns = S.txns.map((x) => x.id === rec.id ? rec : x); else S.txns.push(rec);
+      const restarted = checks && isPayroll(rec) && (payCycle() || {}).at !== cycle;
       S.settings.lastAccount[t.type] = t.accountId;
       save(); closeSheet();
       const future = rec.date > today();
       if (ymOf(rec.date) <= currentYM() || UI.tab === 'movs') UI.month = ymOf(rec.date);
       syncRentas();
-      render(); toast(existing ? 'Cambios guardados' : future ? `Apuntado para el ${shortDate(rec.date)}` : t.type === 'inversion' ? `Inversión apuntada en ${acc(rec.toAccountId).name}` : 'Apuntado');
+      render(); toast(restarted ? 'Nómina apuntada. Los checks del Plan empiezan de nuevo' : twice ? `Apuntado. Ojo: ${cat(rec.categoryId).name} ya estaba marcado en el Plan` : existing ? 'Cambios guardados' : future ? `Apuntado para el ${shortDate(rec.date)}` : t.type === 'inversion' ? `Inversión apuntada en ${acc(rec.toAccountId).name}` : 'Apuntado');
     });
     $('[data-new-inv]', root)?.addEventListener('click', () => {
       keep();
@@ -1992,10 +2102,17 @@ function bindPlan() {
     bindCushion();
     { const el = $(`[data-bind="group-${POT.id}"]`); if (el) el.textContent = `${money(groupBudget(POT.id))} al mes`; }
     syncPots();
+    for (const c of S.categories) { const el = $(`[data-bind="tick-${c.id}"]`); if (el) el.innerHTML = tickHTML('cat', c.id, c.name); const pe = $(`[data-bind="pay-${c.id}"]`); if (pe) pe.innerHTML = planAccHTML(c); }
+    for (const b of BLOCKS) { const el = $(`[data-bind="tick-contrib-${b.id}"]`); if (el) el.innerHTML = tickHTML('contrib', b.id, b.name); }
     for (const c of potCats()) { const el = $(`[data-bind="pot-${c.id}"]`); if (el) el.innerHTML = potMetaHTML(c); }
   };
   const val = (el) => { const v = parseAmount(el.value); return isFinite(v) && v >= 0 ? v : 0; };
   $$('[data-plan="income"]').forEach((el) => el.addEventListener('input', () => { S.plan.income = val(el); save(); refresh(); }));
+  $$('[data-income]').forEach((el) => el.addEventListener('input', () => {
+    const o = planIncomes(); o[el.dataset.income] = val(el);
+    S.plan.income = round2(Object.values(o).reduce((x, v) => x + (Number(v) || 0), 0));
+    $('[data-bind="income-total"]').textContent = money(S.plan.income); save(); refresh();
+  }));
   $$('[data-cat]').forEach((el) => el.addEventListener('input', () => { const c = cat(el.dataset.cat); if (c) { c.budget = val(el); save(); refresh(); } }));
   $$('[data-contrib]').forEach((el) => el.addEventListener('input', () => { S.plan.contrib[el.dataset.contrib] = val(el); save(); refresh(); }));
   bindCushion();
@@ -2071,7 +2188,7 @@ document.addEventListener('click', async (e) => {
     case 'tab': UI.tab = el.dataset.tab; closeSheet(); render(); window.scrollTo(0, 0); break;
     case 'month': { const n = addMonths(UI.month, Number(el.dataset.dir)); if (n <= lastMonth() || n < UI.month) { UI.month = n; render(); } break; }
     case 'new-tx': openTxForm(); break;
-    case 'edit-tx': { const t = S.txns.find((x) => x.id === el.dataset.id); if (t) openTxForm(t); break; }
+    case 'edit-tx': { const t = S.txns.find((x) => x.id === el.dataset.id); if (t) { if (t.type === 'bolsa') openPotMove(t); else openTxForm(t); } break; }
     case 'mov-who': UI.movWho = el.dataset.w; render(); break;
     case 'stats-who': UI.statsWho = el.dataset.w; UI.tab = 'stats'; render(); window.scrollTo(0, 0); break;
     case 'acc-view': UI.accView = el.dataset.v; render(); break;
@@ -2080,13 +2197,15 @@ document.addEventListener('click', async (e) => {
     case 'pend-new': openPendingForm(); break;
     case 'pend-edit': { const x = S.pending.find((y) => y.id === el.dataset.id); if (x) openPendingForm(x); break; }
     case 'pend-paid': { const x = S.pending.find((y) => y.id === el.dataset.id); if (x) { closeSheet(); openTxForm(null, { type: 'ingreso', amount: x.amount, note: x.name, pendingId: x.id }); } break; }
+    case 'plan-toggle': togglePlan(el.dataset.kind, el.dataset.id); break;
+    case 'plan-acc': { const c = cat(el.dataset.id); if (c) openPayForm(c); break; }
     case 'split-new': openSplitForm(); break;
     case 'split-edit': { const r = S.split.find((x) => x.id === el.dataset.id); if (r) openSplitForm(r); break; }
     case 'split-toggle': { const r = S.split.find((x) => x.id === el.dataset.id); if (r) toggleSplit(r); break; }
     case 'duo-save': {
       const n = [1, 2].map((i) => $(`#duo-${i}`).value.trim());
       if (!n[0] || !n[1]) { toast('Pon los dos nombres'); break; }
-      S.people = n.map((name, i) => ({ id: (S.people[i] || {}).id || `p${i + 1}`, name })); save(); render(); toast('Guardado'); break;
+      planIncomes(); S.people = n.map((name, i) => ({ id: (S.people[i] || {}).id || `p${i + 1}`, name })); save(); render(); toast('Guardado'); break;
     }
     case 'new-account': openAccountForm(null, { platform: el.dataset.platform, kind: el.dataset.kind, block: el.dataset.block ? Number(el.dataset.block) : undefined }); break;
     case 'account': openAccountDetail(el.dataset.id); break;
