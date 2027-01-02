@@ -1,6 +1,12 @@
 // Mis Finanzas — service worker: la app funciona sin conexión.
-// Al publicar una versión nueva, sube el número de VERSION para que los móviles la descarguen.
-const VERSION = 'mf-v1.17.0';
+// Al publicar una versión nueva, sube el número de VERSION y escribe en NEWS qué trae, en 2-4 líneas sencillas:
+// es lo que enseña el aviso «Hay una versión nueva» a quien tenga la anterior.
+const VERSION = 'mf-v1.17.1';
+const NEWS = [
+  'Cuentas para dos, con lo común y lo personal separados.',
+  'Plan con casillas: al marcar algo, se apunta solo.',
+  'Ocultar los saldos y deshacer lo último.',
+];
 const FILES = [
   './',
   './index.html',
@@ -19,7 +25,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(VERSION)
       .then((cache) => cache.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
-      .then(() => self.skipWaiting()) // la versión nueva entra sola; la app se recarga y los datos no se tocan
+      // sin skipWaiting: espera a que se pulse «Actualizar», o a que se cierre la app del todo
   );
 });
 
@@ -33,6 +39,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data === 'skip-waiting') self.skipWaiting();
+  if (event.data === 'news' && event.ports[0]) event.ports[0].postMessage(NEWS);
 });
 
 self.addEventListener('fetch', (event) => {

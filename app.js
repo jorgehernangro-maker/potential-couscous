@@ -1103,13 +1103,27 @@ function render() {
   app.innerHTML = `<div class="app-shell">${moleHTML()}${views[UI.tab]()}</div>
     ${two ? '' : fab}
     <div class="dock${two ? ' dock-two' : ''}">${two ? addMenuHTML() : ''}<nav class="tabbar" aria-label="Secciones"><div class="tabbar-inner" style="grid-template-columns:repeat(${tabs.length},1fr)">
-      ${tabs.map(([id, label, ic]) => `<button class="tab${id === main ? ' tab-main' : ''}" data-act="tab" data-tab="${id}" ${UI.tab === id ? 'aria-current="page"' : ''}>${id === main ? `<span class="tab-ico">${icon(ic)}</span>` : icon(ic)}<span>${label}</span></button>`).join('')}
+      ${tabs.map(([id, label, ic]) => SOON.has(id) ? `<button class="tab tab-soon" data-act="coming" aria-disabled="true">${icon(ic)}<span>${label}</span></button>` : `<button class="tab${id === main ? ' tab-main' : ''}" data-act="tab" data-tab="${id}" ${UI.tab === id ? 'aria-current="page"' : ''}>${id === main ? `<span class="tab-ico">${icon(ic)}</span>` : icon(ic)}<span>${label}</span></button>`).join('')}
     </div></nav>${two ? fab : ''}</div>`;
   moveFab(); makeCaros(); makeFolds();
   if (UI.tab === 'inicio') bindLineChart();
   if (UI.tab === 'stats') { bindLineChart(); bindEvoChart(); }
   if (UI.tab === 'plan') bindPlan();
   if (UI.tab === 'ajustes') bindSettings();
+  offerUpdate();
+}
+/** Aviso de versión nueva. Sale una vez por sesión y nunca encima de algo que se está haciendo; con «Más tarde» queda la franja de Inicio */
+async function offerUpdate() {
+  const w = UI.updateReady;
+  const busy = () => !S.onboarded || UI.locked || sheetRoot.firstChild || $('.mole-pop, .party, .dock.open') || (document.activeElement && document.activeElement.matches('input, select, textarea'));
+  if (!w || UI.updateAsked === w || busy()) return;
+  UI.updateAsked = w;
+  const news = await new Promise((done) => { const ch = new MessageChannel(); ch.port1.onmessage = (e) => done(Array.isArray(e.data) ? e.data : []); w.postMessage('news', [ch.port2]); setTimeout(() => done([]), 1500); });
+  if (UI.updateReady !== w || busy()) { UI.updateAsked = null; return; }
+  openSheet(`<div class="sheet-head"><h2>Hay una versión nueva</h2>${closeBtn()}</div>
+    ${news.length ? `<ul class="news">${news.slice(0, 4).map((x) => `<li>${esc(String(x))}</li>`).join('')}</ul>` : '<p class="card-note news-note">Trae mejoras en la app.</p>'}
+    <p class="card-note news-note">Lo que tenéis apuntado no se toca.</p>
+    <div class="btn-row news-row"><button class="btn ghost" data-act="close-sheet">Más tarde</button><button class="btn" data-act="apply-update">Actualizar</button></div>`);
 }
 
 function topbar(title, sub = '', right = '') {
@@ -1756,7 +1770,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.0</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.1</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1998,8 +2012,9 @@ function viewHomeDuo() {
 }
 const invCard = (name, list) => `<section class="card plat" style="--plat:${platColor(name)}"><div class="card-head">${platMark(name)}<h2 class="card-title">${esc(name)}</h2><b class="num">${money0(round2(list.reduce((s, a) => s + (value(a, today()) ?? 0), 0)))}</b></div>${list.length === 1 && list[0].name === name ? `${list[0].purpose ? `<p class="card-note plat-use">${esc(list[0].purpose)}</p>` : ''}<div class="plat-links"><span class="card-note">${toInvest(list[0]) ? 'Para invertir' : esc(list[0].type)}</span><button class="link-btn" data-act="account" data-id="${list[0].id}">${toInvest(list[0]) ? 'Ver cuenta' : 'Ver inversión'}</button></div>` : `<div class="list plat-list">${list.map(accountRow).join('')}</div>`}</section>`;
 /* Favoritos: claves «acc:id», «goal:id» o «pot:id». Son de este móvil */
+const SOON = new Set(['favs']);   // pestañas que se ven en gris hasta la próxima versión
 const favKeys = () => Array.isArray(S.settings.favs) ? S.settings.favs : [];
-const favBtn = (key) => { if (!duo()) return ''; const on = favKeys().includes(key); return `<button type="button" class="icon-btn fav-btn" data-act="fav" data-key="${key}" aria-pressed="${on}" aria-label="${on ? 'Quitar de favoritos' : 'Añadir a favoritos'}">${icon('star')}</button>`; };
+const favBtn = (key) => { if (!duo() || SOON.has('favs')) return ''; const on = favKeys().includes(key); return `<button type="button" class="icon-btn fav-btn" data-act="fav" data-key="${key}" aria-pressed="${on}" aria-label="${on ? 'Quitar de favoritos' : 'Añadir a favoritos'}">${icon('star')}</button>`; };
 function toggleFav(el) {
   const key = el.dataset.key, on = !favKeys().includes(key);
   S.settings.favs = on ? [...favKeys(), key] : favKeys().filter((k) => k !== key); save();
@@ -2904,6 +2919,7 @@ document.addEventListener('click', async (e) => {
     case 'add-menu': setAddMenu(!addMenuOpen()); break;
     case 'open-stats': UI.tab = 'stats'; render(); window.scrollTo(0, 0); break;
     case 'hide': toggleVeil(); break;
+    case 'coming': toast('Llega en la próxima versión'); break;
     case 'fav': toggleFav(el); break;
     case 'undo-last': { const what = stepText(); if (what) { undoStep(); afterUndo(`Deshecho. ${what}`); } break; }
     case 'start-month': startMonth(); break;
@@ -2951,7 +2967,7 @@ document.addEventListener('click', async (e) => {
     case 'snooze-backup': { const d = new Date(); d.setDate(d.getDate() + 7); S.settings.backupSnooze = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; save(); render(); break; }
     case 'hide-install': S.settings.installHintHidden = true; save(); render(); break;
     case 'install': if (UI.installPrompt) { UI.installPrompt.prompt(); await UI.installPrompt.userChoice.catch(() => {}); UI.installPrompt = null; render(); } break;
-    case 'apply-update': if (UI.updateReady) UI.updateReady.postMessage('skip-waiting'); break;
+    case 'apply-update': if (UI.updateReady) { await saveNow(); UI.updateReady.postMessage('skip-waiting'); } break;   // primero se guarda; al entrar la nueva, la app se recarga
     case 'welcome-next': UI.welcomeStep = 1; render(); break;
     case 'pin-toggle': {
       e.preventDefault();
@@ -3012,12 +3028,14 @@ async function boot() {
     try {
       const reg = await navigator.serviceWorker.register('sw.js');
       const hadController = !!navigator.serviceWorker.controller;
-      const markReady = (w) => { if (hadController) { UI.updateReady = w; if (UI.tab === 'inicio' && !UI.locked) render(); } };
+      const markReady = (w) => { if (hadController) { UI.updateReady = w; if (UI.tab === 'inicio' && !UI.locked && !sheetRoot.firstChild) render(); else offerUpdate(); } };
       if (reg.waiting) markReady(reg.waiting);
       reg.addEventListener('updatefound', () => {
         const w = reg.installing;
         w && w.addEventListener('statechange', () => { if (w.state === 'installed') markReady(w); });
       });
+      let checked = Date.now();   // si la app lleva tiempo abierta, al volver a ella se mira si hay versión nueva
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - checked > 3600000) { checked = Date.now(); reg.update().catch(() => {}); } });
       let reloading = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloading) { reloading = true; location.reload(); } });
     } catch (e) { /* sin modo offline, la app sigue funcionando */ }

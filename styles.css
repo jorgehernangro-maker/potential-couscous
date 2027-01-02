@@ -769,3 +769,8 @@ button.list-row:active { background: var(--well); }
 .hero .veil { --veil: #fff; }
 .plan-duo .card > .card-head + .plan-row { border-top: 0; padding-top: 0; }
 @media (max-width: 380px) { .caro-hero .legend { gap: 8px 6px; } .caro-hero .legend-item { font-size: 11px; gap: 6px; } }
+.tab-soon { opacity: 0.38; }
+.news { margin: 0 0 12px; padding: 0 0 0 20px; display: grid; gap: 8px; font-size: 16px; line-height: 1.35; }
+.news li::marker { color: var(--gold); }
+.news-note { font-size: 14px; margin: 0 0 16px; }
+.news-row .btn { flex: 1; }
