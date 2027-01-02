@@ -502,7 +502,7 @@ body::before {
     radial-gradient(80% 44% at -8% 68%, var(--m4), transparent 70%),
     radial-gradient(90% 46% at 96% 100%, var(--m3), transparent 72%);
 }
-.app-shell { padding-bottom: calc(var(--tabbar-h) + var(--safe-b) + 52px); }
+.app-shell { padding-bottom: calc(var(--tabbar-h) + var(--safe-b) + 76px); }
 
 /* Cabecera: el título se va con el contenido; arriba queda solo el cristal de la hora */
 .topbar { position: relative; background: none; justify-content: flex-start; padding-bottom: 12px; }
@@ -543,7 +543,8 @@ body::before {
 button.list-row:active { background: var(--well); }
 .banner { border-radius: var(--radius); }
 .add-in-block { border-radius: 999px; border-color: var(--hair); min-height: 48px; }
-.tick { border-radius: 50%; background: var(--field); border-color: color-mix(in srgb, var(--ink-3) 55%, transparent); }
+.tick { border-radius: 50%; background: var(--field); border: 2px solid color-mix(in srgb, var(--ink-3) 85%, transparent); }
+.tick[aria-pressed="true"] { background: var(--fill); border-color: var(--fill); }
 .link-btn { font-size: 13px; color: var(--olive); }
 .switch input:checked + span { background: #6F8A37; }
 :root[data-theme="oscuro"] .tag-fijos { background: rgba(120, 170, 220, 0.20); color: #B5D3EF; }
@@ -623,7 +624,9 @@ button.list-row:active { background: var(--well); }
 .plat-meter { background: var(--well); height: 8px; }
 .plat-meter > span { background: var(--plat); }
 .why { margin-top: 10px; font-size: 13px; }
-.why summary { cursor: pointer; color: var(--ink-3); font-weight: 600; padding: 6px 0; }
+.why summary::-webkit-details-marker { display: none; }
+.why summary::after { content: " ›"; }
+.why summary { list-style: none; cursor: pointer; color: var(--ink-3); font-weight: 600; padding: 6px 0; }
 .why .plat-lines { margin-top: 0; }
 .plat-links { align-items: center; }
 .caro-track > .plat { display: flex; flex-direction: column; }
@@ -672,7 +675,7 @@ button.list-row:active { background: var(--well); }
 }
 .dock.open .add-menu { transform: none; opacity: 1; visibility: visible; }
 .add-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 8px 14px; border: 0; border-radius: 20px; background: none; font-size: 16px; font-weight: 600; text-align: left; color: var(--ink); }
-.add-menu button + button { box-shadow: 0 -1px 0 var(--hair); }
+.add-menu button + button { background: linear-gradient(var(--hair), var(--hair)) 14px 0 / calc(100% - 28px) 1px no-repeat; }
 .add-menu button > span { flex: 1; }
 .add-menu svg { width: 21px; height: 21px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .add-menu [aria-disabled="true"] { color: var(--ink-3); font-size: 15px; }
@@ -706,6 +709,7 @@ button.list-row:active { background: var(--well); }
 /* v1.15: secciones del Plan, arrastre con ratón y topo contento */
 .card[data-solo] > .card-head .card-title { font-size: 22px; letter-spacing: -0.02em; }
 .caro-near .caro-chips { position: static; }
+.caro.caro-tabs:not(.caro-hero) .caro-track { padding-bottom: 12px; -webkit-mask-image: none; mask-image: none; }
 .priv-rows { margin-top: 2px; }
 .priv-rows .pos { color: var(--good); }
 @media (pointer: fine) { .caro-track { cursor: grab; } }

@@ -355,7 +355,7 @@ function tickHTML(kind, id, name) {
 }
 function planAccHTML(c) {
   if (!(budgetMonthly(c) > 0)) return '';
-  if (isMoveConcept(c)) { const f = c.route && acc(c.route.fromId), t = c.route && acc(c.route.toId); return `<button class="link-btn plan-acc" data-act="plan-acc" data-id="${c.id}">${f && t ? `${esc(f.name)} → ${esc(t.name)}` : 'Elegir de dónde a dónde'}</button>`; }
+  if (isMoveConcept(c)) { const f = c.route && acc(c.route.fromId), t = c.route && acc(c.route.toId); return `<button class="link-btn plan-acc" data-act="plan-acc" data-id="${c.id}">${f && t ? `de ${esc(f.name)} a ${esc(t.name)}` : 'Elegir de dónde a dónde'}</button>`; }
   const a = acc(c.payAccountId);
   return `<button class="link-btn plan-acc" data-act="plan-acc" data-id="${c.id}">${a ? `desde ${esc(a.name)}` : 'Elegir cuenta'}</button>`;
 }
@@ -705,7 +705,7 @@ function platColor(name) {
 /* Modo claro u oscuro. En lo personal se invierte, para que se note dónde estás */
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
-  const t = S.settings.theme, base = t === 'claro' || t === 'oscuro' ? t : darkQuery.matches ? 'oscuro' : 'claro';
+  const t = S.settings.theme || 'claro', base = t !== 'auto' ? t : darkQuery.matches ? 'oscuro' : 'claro';   // de entrada, claro; lo personal, al revés
   const pers = S.onboarded && !UI.locked && personalSpace(), eff = pers ? (base === 'oscuro' ? 'claro' : 'oscuro') : base;
   const root = document.documentElement;
   root.dataset.theme = eff; if (pers) root.dataset.space = 'personal'; else delete root.dataset.space;
@@ -1097,7 +1097,7 @@ function viewMovs() {
       : !list.length ? `<div class="card empty"><h3>Nada en ${monthLabel(UI.month)}</h3><p>Toca el botón + para apuntar un gasto, un ingreso o un traspaso.</p></div>`
       : Object.keys(byDay).map((d) => {
         const dayNet = round2(byDay[d].reduce((s, t) => s + (t.type === 'gasto' ? -t.amount : t.type === 'ingreso' ? t.amount : 0), 0));
-        return `<div class="day-head"><span>${byDay[d].every((t) => t.approx) ? `${cap(monthLabel(ymOf(d)))}, sin día` : dateLabel(d)}</span><span class="num">${dayNet ? money(dayNet, { sign: true }) : ''}</span></div>
+        return `<div class="day-head"><span>${byDay[d].every((t) => t.approx) ? `${cap(monthLabel(ymOf(d)))}, sin fecha` : dateLabel(d)}</span><span class="num">${dayNet ? money(dayNet, { sign: true }) : ''}</span></div>
           <div class="list">${byDay[d].map(txRow).join('')}</div>`;
       }).join('')}
   </div>`;
@@ -1116,8 +1116,12 @@ function txRow(t) {
   else if (t.type === 'bolsa') { ico = `<span class="ico tr">${icon('wallet')}</span>`; title = c ? c.name : 'Bolsa'; tag = '<span class="tag tag-bolsas">A la bolsa</span>'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = a ? `apartado en ${a.name}` : ''; }
   else if (t.inv) { ico = `<span class="ico tr">${icon('chart')}</span>`; title = 'Inversión'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = `${a ? a.name : '?'} → ${to ? to.name : '?'}`; if (to) tag = `<span class="tag tag-inv">${BLOCKS.find((b) => b.id === to.block).name}</span>`; }
   else { ico = `<span class="ico tr">${icon('swap')}</span>`; title = 'Traspaso'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = `${a ? a.name : '?'} → ${to ? to.name : '?'}`; }
+  // un importe negativo cambia el sentido de la flecha, y sin categoría manda lo que se escribió
+  if (t.amount < 0) { if (t.type === 'gasto') ico = `<span class="ico in">${icon('up')}</span>`; else if (t.type === 'ingreso') ico = `<span class="ico out">${icon('down')}</span>`; }
+  const loose = isCommon(t) && !!t.note && !!c && /^sin clasificar$/i.test(c.name);
+  if (loose) title = t.note;
   if (!isCommon(t)) { if (!t.note) title = t.type === 'gasto' ? 'Gasto personal' : 'Dinero que entra'; }
-  else if (t.note) sub += ` · ${t.note}`;
+  else if (t.note) sub += loose ? ' · sin clasificar' : ` · ${t.note}`;
   if (t.auto) sub += ' · automático';
   if (t.date > today()) sub += ' · aún no ha llegado';
   return `<button class="list-row" data-act="edit-tx" data-id="${t.id}">${ico}<span class="row-main"><span class="row-title" style="display:block">${esc(title)}${tag}</span><span class="row-sub" style="display:block">${esc(sub)}</span></span>${amt}</button>`;
@@ -1583,7 +1587,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.15.0</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.15.1</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1645,7 +1649,7 @@ function bindCaro(el) {
     if (chips) {
       const k = Math.max(0, slides.findIndex((s, n) => n === slides.length - 1 || slidePos(track, n + 1) > x)), nx = slides[k + 1];
       const f = nx ? Math.min(1, Math.max(0, (x - slidePos(track, k)) / (slidePos(track, k + 1) - slidePos(track, k)))) : 0;
-      track.style.height = `${Math.round(slides[k].offsetHeight * (1 - f) + (nx ? nx.offsetHeight * f : 0)) + 26}px`;
+      track.style.height = `${Math.round(slides[k].offsetHeight * (1 - f) + (nx ? nx.offsetHeight * f : 0)) + 16}px`;
     }
     if (i === cur) return;
     cur = i; UI.caro[key] = i;
@@ -1705,7 +1709,7 @@ function viewPlanDuo() {
     <section class="card" id="plan-summary" data-solo>${planSummaryHTML()}</section>
     <section class="card" data-solo>${planIncomesHTML()}</section>
 
-    <div class="block-head big"><span class="bh-name">Gastos</span><span class="bh-total num" data-bind="spend-total">${money0(planSpend())}</span></div>
+    <div class="block-head big"><span class="bh-name">Gastos</span><span class="bh-total num" data-bind="spend-total">${money(planSpend(), { decimals: 0 })}</span></div>
     <p class="block-desc">Fijos, variables y budget, al mes.</p>
     <section class="card" data-chip="Fijos">${headOf('fijos', 'Gastos fijos')}
       ${of('fijos').map(planRow).join('')}
@@ -1725,7 +1729,7 @@ function viewPlanDuo() {
       <button class="link-btn" data-act="new-cat" data-group="budget" style="margin-top:10px">+ Añadir categoría</button>
     </section>
 
-    <div class="block-head big"><span class="bh-name">Traspasos</span><span class="bh-total num" data-bind="move-total">${money0(planMoves())}</span></div>
+    <div class="block-head big"><span class="bh-name">Traspasos</span><span class="bh-total num" data-bind="move-total">${money(planMoves(), { decimals: 0 })}</span></div>
     <p class="block-desc">No son gastos: el dinero pasa de una cuenta a otra.</p>
     <section class="card">${headOf('viajes', 'Viajes')}
       <p class="card-note" style="margin:-6px 0 6px">Se pasa a primeros de mes y se guarda para viajar. El día a día sale del budget.</p>
@@ -1892,7 +1896,7 @@ function viewPersonal() {
       <div class="tile"><div class="tile-label">${debt > 0 ? 'Debes hoy' : 'Te queda hoy'}</div><div class="tile-value num ${debt > 0 ? 'neg' : ''}">${money0(debt > 0 ? debt : left)}</div></div></div>
       ${debt > 0 ? `<div class="plat-lines num">${debts.map((d) => `<div><span>Falta por poner en ${esc(d.a.name)}</span><b class="neg">${money(d.amount)}</b></div>`).join('')}</div>${left > 0 ? `<p class="card-note" style="margin:8px 0 0">En tu cuenta te quedan ${money(left)} tuyos.</p>` : ''}<button class="btn small block" data-act="debt-paid" style="margin-top:12px">Ya lo he repuesto</button>` : ''}
     </section>
-    ${m.list.length ? Object.keys(byDay).map((d) => `<div class="day-head"><span>${byDay[d].every((t) => t.approx) ? `${cap(monthLabel(ymOf(d)))}, sin día` : dateLabel(d)}</span></div><div class="list">${byDay[d].map(txRow).join('')}</div>`).join('')
+    ${m.list.length ? Object.keys(byDay).map((d) => `<div class="day-head"><span>${byDay[d].every((t) => t.approx) ? `${cap(monthLabel(ymOf(d)))}, sin fecha` : dateLabel(d)}</span></div><div class="list">${byDay[d].map(txRow).join('')}</div>`).join('')
       : `<div class="card empty"><h3>Nada en ${monthLabel(UI.month)}</h3><p>Toca el botón + para apuntar lo que entra o sale de tu dinero.</p></div>`}
   </div>`;
 }
@@ -1953,7 +1957,7 @@ function designSettingsHTML() {
     <div class="eyebrow">Preferencias de diseño</div>
     <section class="card form">
       <div class="field"><span class="field-label">Cómo ver las secciones</span>${segRow('set-layout', layoutMode(), [['carrusel', 'Carrusel'], ['lista', 'Lista']], 'Cómo ver las secciones')}<p class="hint">En carrusel se pasan con el dedo. En lista van una debajo de otra y se pliegan.</p></div>
-      <div class="field"><span class="field-label">Aspecto</span>${segRow('set-theme', S.settings.theme || 'auto', [['auto', 'Auto'], ['claro', 'Claro'], ['oscuro', 'Oscuro']], 'Aspecto')}${duo() ? '<p class="hint">En Personal se ve al revés, para que sepáis siempre dónde estáis.</p>' : ''}</div>
+      <div class="field"><span class="field-label">Aspecto</span>${segRow('set-theme', S.settings.theme || 'claro', [['claro', 'Claro'], ['oscuro', 'Oscuro'], ['auto', 'Como el móvil']], 'Aspecto')}${duo() ? '<p class="hint">En Personal se ve al revés, para que sepáis siempre dónde estáis.</p>' : ''}</div>
     </section>`;
 }
 /** Menú del botón + */
@@ -2584,7 +2588,7 @@ function bindPlan() {
     if (duo()) {
       for (const c of S.categories) { const el = $(`[data-bind="prog-${c.id}"]`); if (el) el.innerHTML = budgetMonthly(c) > 0 ? progressBody(c, budgetMonthly(c)) : ''; }
       $('[data-bind="bags-free"]').innerHTML = bagsFreeHTML();
-      $('[data-bind="spend-total"]').textContent = money0(planSpend()); $('[data-bind="move-total"]').textContent = money0(planMoves());
+      $('[data-bind="spend-total"]').textContent = money(planSpend(), { decimals: 0 }); $('[data-bind="move-total"]').textContent = money(planMoves(), { decimals: 0 });
     }
     makeFolds();
   };
