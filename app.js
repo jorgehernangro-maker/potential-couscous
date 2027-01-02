@@ -1124,7 +1124,7 @@ async function offerUpdate() {
   openSheet(`<div class="sheet-head"><h2>Hay una versión nueva</h2>${closeBtn()}</div>
     ${news.length ? `<ul class="news">${news.slice(0, 4).map((x) => `<li>${esc(String(x))}</li>`).join('')}</ul>` : '<p class="card-note news-note">Trae mejoras en la app.</p>'}
     <p class="card-note news-note">Lo que tenéis apuntado no se toca.</p>
-    <div class="btn-row news-row"><button class="btn ghost" data-act="close-sheet">Más tarde</button><button class="btn" data-act="apply-update">Actualizar</button></div>`);
+    <div class="btn-row news-row"><button class="btn ghost" data-act="close-sheet">Más tarde</button><button class="btn" data-act="apply-update">Descargar</button></div>`);
 }
 
 function topbar(title, sub = '', right = '') {
@@ -1771,7 +1771,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.2</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.3</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -2073,7 +2073,7 @@ function bagsHome() {
 const platMark = (name) => { const w = name.trim().split(/\s+/); return `<i class="plat-mark" aria-hidden="true">${esc(w.length > 1 && /^[A-ZÁÉÍÓÚ]/.test(w[1]) ? w[0][0] + w[1][0] : name.slice(0, 2))}</i>`; };
 /** Cuándo sale cada aviso: versión nueva, copia del mes e instalar */
 function appBanners() {
-  return `${UI.updateReady ? `<div class="banner"><p><b>Hay una versión nueva</b>Actualiza para tener las últimas mejoras. Tus datos no se tocan.</p><button class="btn small" data-act="apply-update">Actualizar</button></div>` : ''}
+  return `${UI.updateReady ? `<div class="banner"><p><b>Hay una versión nueva</b>Descárgala para tener las últimas mejoras. Tus datos no se tocan.</p><button class="btn small" data-act="apply-update">Descargar</button></div>` : ''}
     ${needsBackup() ? `<div class="banner"><p><b>Haz tu copia de seguridad del mes</b>Tus datos solo están en este móvil. Si lo pierdes sin copia, se pierden.</p><div style="display:flex;flex-direction:column;gap:6px"><button class="btn small" data-act="export">Hacer copia</button><button class="link-btn" data-act="snooze-backup">Más tarde</button></div></div>` : ''}
     ${installBanner()}`;
 }
