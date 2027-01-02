@@ -492,7 +492,7 @@ select.input { background-image: linear-gradient(45deg, transparent 50%, var(--o
 }
 :root[data-space="personal"] { --title: var(--gold-dark); --m1: rgba(201, 168, 76, 0.42); --m3: rgba(201, 168, 76, 0.28); }
 
-html { background: var(--cream); transition: background-color 0.35s; }
+html { background: var(--cream); }
 body { background: none; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, "Segoe UI", sans-serif; letter-spacing: -0.005em; }
 body::before {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
