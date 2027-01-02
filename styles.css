@@ -432,3 +432,31 @@ select.input { background-image: linear-gradient(45deg, transparent 50%, var(--o
 .pot-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .pot-chips span { background: var(--cream); border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; }
 .pot-summary-foot { font-size: 12px; }
+
+/* ── v1.12: cuentas entre dos ── */
+.seg-who { display: flex; max-width: 100%; }
+.seg-who button { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content > .seg-who { background: var(--cream-2); }
+.hero-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.16); }
+.hero-two span { display: block; font-size: 12px; font-weight: 600; color: rgba(255,255,255,0.72); }
+.hero-two b { font-size: 18px; font-weight: 700; color: #fff; }
+.tag-pers { background: #EDE6F3; color: #5B3F7A; }
+.plat .card-head { margin-bottom: 4px; }
+.plat .card-head b { white-space: nowrap; }
+.plat-use { margin: 0 0 10px; }
+.plat-lines { margin-top: 10px; font-size: 13px; }
+.plat-lines > div { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; color: var(--ink-2); }
+.plat-lines b { white-space: nowrap; color: var(--ink); }
+.plat-lines b.neg { color: var(--bad); }
+.plat-list { margin-top: 10px; border-radius: 12px; }
+.pot-btn, .split-main { width: 100%; background: none; border: 0; text-align: left; }
+.pot-btn { border-top: 1px solid var(--line); }
+.pot-line > div { min-width: 0; flex: 1; }
+.split-main { flex: 1; min-width: 0; padding: 0; }
+.split-line { gap: 10px; }
+.tick { width: 30px; height: 30px; flex: none; border-radius: 9px; border: 1.5px solid var(--line); background: var(--surface); color: #fff; font-weight: 700; padding: 0; position: relative; }
+.tick::after { content: ""; position: absolute; inset: -7px; }
+.tick[aria-pressed="true"] { background: var(--olive); border-color: var(--olive); }
+.check { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; }
+.check input { width: 20px; height: 20px; accent-color: var(--olive); }
+.plat-links { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; }
