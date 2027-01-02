@@ -106,7 +106,7 @@ function parseAmount(raw) {
 /* ════════════════════════════════════════════════════════════
    ALMACENAMIENTO (IndexedDB, con respaldo en localStorage)
    ════════════════════════════════════════════════════════════ */
-const DB_NAME = 'mis-finanzas', STORE = 'kv', KEY = 'state';
+const DB_NAME = 'mis-finanzas', STORE = 'kv', KEY = 'state', FALLBACK = 'mis-finanzas-state';
 let dbPromise = null;
 function openDB() {
   if (dbPromise) return dbPromise;
@@ -120,6 +120,8 @@ function openDB() {
   return dbPromise;
 }
 async function loadState() {
+  // solo hay copia en localStorage si la base de datos falló al guardar: entonces es la más reciente
+  try { const raw = localStorage.getItem(FALLBACK); if (raw) return JSON.parse(raw); } catch (e) {}
   try {
     const db = await openDB();
     const data = await new Promise((res, rej) => {
@@ -127,8 +129,7 @@ async function loadState() {
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     });
     if (data) return data;
-  } catch (e) { /* sigue con localStorage */ }
-  try { const raw = localStorage.getItem('mis-finanzas-state'); if (raw) return JSON.parse(raw); } catch (e) {}
+  } catch (e) { /* sin datos guardados */ }
   return null;
 }
 async function writeState(data) {
@@ -137,21 +138,26 @@ async function writeState(data) {
     await new Promise((res, rej) => {
       const tx = db.transaction(STORE, 'readwrite');
       tx.objectStore(STORE).put(data, KEY);
-      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+      tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error);
     });
+    try { localStorage.removeItem(FALLBACK); } catch (e) {}
     return true;
   } catch (e) {
-    try { localStorage.setItem('mis-finanzas-state', JSON.stringify(data)); return true; } catch (e2) { return false; }
+    try { localStorage.setItem(FALLBACK, JSON.stringify(data)); return true; } catch (e2) { return false; }
   }
 }
 let saveTimer = null;
+async function saveNow() {
+  clearTimeout(saveTimer); saveTimer = null;
+  const ok = await writeState(S);
+  if (!ok) toast('No se ha podido guardar. Revisa el espacio libre del móvil.');
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    const ok = await writeState(S);
-    if (!ok) toast('No se ha podido guardar. Revisa el espacio libre del móvil.');
-  }, 150);
+  saveTimer = setTimeout(saveNow, 150);
 }
+/** Al salir de la app no se espera: lo pendiente se guarda ya */
+function flushSave() { if (saveTimer) saveNow(); }
 
 /* ════════════════════════════════════════════════════════════
    ESTADO
@@ -206,6 +212,11 @@ function normalize(s) {
   for (const a of out.accounts) {
     if (a.kind === 'cuenta') { a.block = 1; if (!a.use) a.use = 'liquidez'; a.type = useOf(a).name; }
     else if (a.kind === 'inversion') { if (![1, 2, 3].includes(a.block)) a.block = 2; if (a.block === 1 && !a.use) a.use = 'liquidez'; }
+  }
+  // ganancia que la inversión ya traía al darla de alta
+  for (const a of out.accounts) if (a.openGain === undefined) {
+    const v0 = a.kind === 'inversion' && !a.rentas && a.initial ? out.valuations.find((v) => v.accountId === a.id && v.date === a.start) : null;
+    a.openGain = v0 ? round2(v0.value - a.initial) : 0;
   }
   if (!out.categories.some((x) => x.kind === 'ingreso' && x.name === 'Rentas')) out.categories.splice(out.categories.findIndex((x) => x.kind === 'ingreso' && /^otros/i.test(x.name)) >>> 0, 0, { id: uid(), kind: 'ingreso', name: 'Rentas', yield: true });
   // v3: categoría «Otro» para imprevistos (sustituye a «Otros gastos»)
@@ -290,15 +301,17 @@ function marketValue(a, d) {
   let last = null;
   for (const v of S.valuations) if (v.accountId === a.id && v.date <= d && v.date >= a.start && (!last || v.date > last.date || (v.date === last.date && v.at > last.at))) last = v;
   if (!last) return book(a, d);
-  // la valoración ya incluye los movimientos de ese día: solo suman los posteriores
+  // la valoración incluye lo apuntado antes que ella; lo apuntado después, aunque sea del mismo día, suma
   let s = last.value;
   for (const t of S.txns) {
-    if (t.date <= last.date || t.date > d || t.date < a.start) continue;
+    if (t.date < last.date || (t.date === last.date && (t.at || 0) <= (last.at || 0)) || t.date > d || t.date < a.start) continue;
     if (t.accountId === a.id || t.toAccountId === a.id) s += flowOf(t, a.id);
   }
   return round2(s);
 }
 function value(a, d) { return isInv(a) ? marketValue(a, d) : book(a, d); }
+/** Dinero que ya tenías al dar de alta cuentas en ese periodo: no es una ganancia del periodo */
+function openedBetween(from, to) { return round2(S.accounts.filter((a) => a.start >= from && a.start <= to).reduce((s, a) => s + (Number(a.initial) || 0) + (a.openGain || 0), 0)); }
 /** Revalorización acumulada hasta la fecha (valor − aportado) */
 function gainTo(a, d) { if (d < a.start) return 0; return round2(marketValue(a, d) - book(a, d)); }
 
@@ -400,13 +413,16 @@ function planTotals() {
   const pots = groupBudget(POT.id);
   return { groups: g, spend: round2(spend), pots, contrib, income, margin: round2(income - spend - pots - contrib) };
 }
-/** Aportado este mes a cada pilar: traspasos que llegan a una cuenta del pilar */
+/** La liquidez general es de donde sale el dinero; lo demás (colchón, objetivos, inversiones) es lo apartado */
+const isAside = (a) => !!a && !(a.block === 1 && (a.use || 'liquidez') === 'liquidez');
+/** Aportado en el mes a cada pilar: lo que entra en lo apartado menos lo que sale */
 function contributedIn(ym) {
   const out = { 1: 0, 2: 0, 3: 0 };
   for (const t of txIn(ym)) {
     if (t.type !== 'traspaso') continue;
-    const to = acc(t.toAccountId);
-    if (to && t.accountId !== t.toAccountId) out[to.block] = round2(out[to.block] + t.amount);
+    const from = acc(t.accountId), to = acc(t.toAccountId);
+    if (isAside(to)) out[to.block] = round2(out[to.block] + t.amount);
+    if (isAside(from)) out[from.block] = round2(out[from.block] - t.amount);
   }
   return out;
 }
@@ -425,7 +441,11 @@ function earned(period) {
   }
   let reval = 0;
   const before = dayBefore(from);
-  for (const a of S.accounts) if (isInv(a)) reval += gainTo(a, to) - gainTo(a, before);
+  for (const a of S.accounts) if (isInv(a)) {
+    reval += gainTo(a, to) - gainTo(a, before);
+    // lo que ya había ganado antes de darla de alta solo cuenta en «Desde el inicio»
+    if (period !== 'todo' && a.start >= from && a.start <= to) reval -= a.openGain || 0;
+  }
   yields = round2(yields); reval = round2(reval);
   return { from, yields, reval, total: round2(yields + reval) };
 }
@@ -641,8 +661,10 @@ function render() {
 function topbar(title, sub = '', right = '') {
   return `<header class="topbar"><div><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${right}</header>`;
 }
+/** Hasta qué mes se puede avanzar: el actual o el del último movimiento apuntado */
+function lastMonth() { return S.txns.reduce((m, t) => (ymOf(t.date) > m ? ymOf(t.date) : m), currentYM()); }
 function monthNav() {
-  const cur = currentYM();
+  const cur = lastMonth();
   return `<div class="month-nav"><button data-act="month" data-dir="-1" aria-label="Mes anterior">‹</button><span>${cap(monthLabel(UI.month))}</span><button data-act="month" data-dir="1" aria-label="Mes siguiente" ${UI.month >= cur ? 'disabled' : ''}>›</button></div>`;
 }
 
@@ -660,7 +682,8 @@ function viewHome() {
   const nw = netWorth(now);
   const prevEnd = monthEnd(addMonths(currentYM(), -1));
   const nwPrev = netWorth(prevEnd);
-  const delta = round2(nw - nwPrev);
+  const opened = openedBetween(monthStart(currentYM()), now);
+  const delta = round2(nw - nwPrev - opened);
   const totals = blockTotals(now);
   const ms = monthSummary(UI.month);
   const pt = planTotals();
@@ -697,7 +720,7 @@ function viewHome() {
     <section class="hero" aria-label="Patrimonio">
       <div class="hero-label">Tu patrimonio hoy</div>
       <div class="hero-value">${money0(nw)}</div>
-      <div class="hero-delta ${delta < 0 ? 'neg' : ''}">${delta === 0 ? 'Igual que a final del mes pasado' : `${money0(delta, { sign: true })} este mes`}</div>
+      <div class="hero-delta ${delta < 0 ? 'neg' : ''}">${delta === 0 ? (opened && !nwPrev ? 'Aquí verás cuánto cambia cada mes' : 'Igual que a final del mes pasado') : `${money0(delta, { sign: true })} este mes`}</div>
       ${blockBar(totals)}
       ${blockLegend(totals)}
     </section>
@@ -803,6 +826,7 @@ function txRow(t) {
   else { ico = `<span class="ico tr">${icon('swap')}</span>`; title = 'Traspaso'; amt = `<span class="row-amount num">${money(t.amount)}</span>`; sub = `${a ? a.name : '?'} → ${to ? to.name : '?'}`; }
   if (t.note) sub += ` · ${t.note}`;
   if (t.auto) sub += ' · automático';
+  if (t.date > today()) sub += ' · aún no ha llegado';
   return `<button class="list-row" data-act="edit-tx" data-id="${t.id}">${ico}<span class="row-main"><span class="row-title" style="display:block">${esc(title)}${tag}</span><span class="row-sub" style="display:block">${esc(sub)}</span></span>${amt}</button>`;
 }
 
@@ -1033,10 +1057,10 @@ function viewPlan() {
     <section class="card">
       <div class="card-head"><h2 class="card-title">Aportaciones al mes</h2><span class="card-note">Lo que quieres apartar en cada pilar</span></div>
       ${BLOCKS.map((b) => `<div class="plan-row">
-        <div class="name"><span class="dot" style="background:${b.hex};display:inline-block;margin-right:6px"></span>${b.name}<small class="num">Este mes llevas ${money(cm[b.id])}</small></div>
+        <div class="name"><span class="dot" style="background:${b.hex};display:inline-block;margin-right:6px"></span>${b.name}<small class="num">${cm[b.id] < 0 ? `Este mes has sacado ${money(-cm[b.id])}` : `Este mes llevas ${money(cm[b.id])}`}</small></div>
         <div class="plan-input"><input class="num" inputmode="decimal" data-contrib="${b.id}" value="${numInput(S.plan.contrib[b.id])}" placeholder="0" aria-label="Aportación a ${b.name}"></div>
       </div>`).join('')}
-      <p class="card-note" style="margin:8px 0 0">Las aportaciones se apuntan como traspasos: de tu cuenta a la cuenta o inversión de cada pilar.</p>
+      <p class="card-note" style="margin:8px 0 0">Las aportaciones se apuntan como traspasos: de tu liquidez general al colchón, a tus objetivos o a una inversión. Si sacas dinero, se resta.</p>
     </section>
 
     <section class="card" id="plan-summary">${planSummaryHTML()}</section>
@@ -1146,7 +1170,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.11.0</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.11.1</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -1300,19 +1324,22 @@ function confirmSheet({ title, text, ok = 'Aceptar', danger = false }) {
 }
 
 /* ── Movimiento ─────────────────────────────────────────── */
+/** Una cuenta que empezó a 0 puede contar desde antes; si tenía saldo, ese saldo ya incluye lo anterior */
+const canStartEarlier = (a) => !a.initial && !a.openGain && !a.rentas;
 function openTxForm(existing = null, preset = {}) {
-  if (!activeAccounts().length) { toast('Primero añade una cuenta'); UI.tab = 'cuentas'; render(); setTimeout(() => openAccountForm(), 200); return; }
+  if (!existing && !activeAccounts().length) { toast('Primero añade una cuenta'); UI.tab = 'cuentas'; render(); setTimeout(() => openAccountForm(), 200); return; }
   const t = existing ? { ...existing, type: existing.type === 'traspaso' && existing.inv ? 'inversion' : existing.type } : {
     id: null, type: preset.type || 'gasto', amount: preset.amount ? round2(preset.amount) : '', date: preset.date || today(), categoryId: null, note: preset.note || '',
     accountId: preset.accountId || null, toAccountId: preset.toAccountId || null
   };
   const draw = (root) => {
-    const cuentas = activeAccounts().filter((a) => !isInv(a));
-    const all = activeAccounts();
+    // al editar, la cuenta del movimiento sigue en la lista aunque esté cerrada
+    const all = S.accounts.filter((a) => !a.archived || (existing && (a.id === existing.accountId || a.id === existing.toAccountId)));
+    const cuentas = all.filter((a) => !isInv(a));
     const sel = (list, val, name) => `<select class="input" data-f="${name}">${BLOCKS.map((b) => {
       const items = list.filter((x) => x.block === b.id);
       if (!items.length) return '';
-      return `<optgroup label="${b.id} · ${b.name}">${items.map((a) => `<option value="${a.id}" ${a.id === val ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`;
+      return `<optgroup label="${b.id} · ${b.name}">${items.map((a) => `<option value="${a.id}" ${a.id === val ? 'selected' : ''}>${esc(a.name)}${a.archived ? ' (cerrada)' : ''}</option>`).join('')}</optgroup>`;
     }).join('')}</select>`;
     const invs = all.filter(isInv);
     if (t.type === 'inversion') {
@@ -1324,6 +1351,11 @@ function openTxForm(existing = null, preset = {}) {
     if (t.type === 'traspaso' && (!t.toAccountId || t.toAccountId === t.accountId)) t.toAccountId = (all.find((a) => a.id !== t.accountId) || {}).id;
     const a = acc(t.accountId);
     const early = a && t.date < a.start;
+    const isMoveNow = t.type === 'traspaso' || t.type === 'inversion';
+    const dest = isMoveNow ? acc(t.toAccountId) : null;
+    const lateDest = dest && t.date < dest.start ? dest : null;
+    const into = isMoveNow ? dest : t.type === 'ingreso' ? a : null;
+    const valuedToday = !existing && into && isInv(into) && S.valuations.some((v) => v.accountId === into.id && v.date === t.date);
     let catHTML = '';
     if (t.type === 'gasto') {
       catHTML = GROUPS.map((g) => `<div class="cat-group-label">${g.name}</div><div class="cat-grid">${S.categories.filter((c) => c.kind === 'gasto' && c.group === g.id).map((c) => `<button type="button" class="cat-btn" data-cat-pick="${c.id}" aria-pressed="${t.categoryId === c.id}">${esc(c.name)}</button>`).join('')}</div>`).join('')
@@ -1353,6 +1385,8 @@ function openTxForm(existing = null, preset = {}) {
           <div class="field"><label for="tx-note">Nota</label><input class="input" id="tx-note" value="${esc(t.note)}" placeholder="Opcional" maxlength="80"></div>
         </div>
         ${early ? `<p class="hint" style="margin:0;font-size:12px;color:var(--gold-dark)">«${esc(a.name)}» empieza a contar el ${shortDate(a.start)}. Este movimiento sale en tus gastos e ingresos, pero no cambia su saldo.</p>` : ''}
+        ${lateDest ? `<p class="hint" id="tx-late" style="margin:0;font-size:12px;color:var(--gold-dark)">${canStartEarlier(lateDest) ? `«${esc(lateDest.name)}» empezaba a contar el ${shortDate(lateDest.start)} con 0 €. Al guardar, contará desde el ${shortDate(t.date)} para que entre este dinero.` : `«${esc(lateDest.name)}» empieza a contar el ${shortDate(lateDest.start)} con ${money(lateDest.initial)}. Se entiende que ese saldo ya incluía este dinero, así que no se suma otra vez.`}</p>` : ''}
+        ${valuedToday ? `<p class="hint" id="tx-valued" style="margin:0;font-size:12px;color:var(--gold-dark)">Ya pusiste el valor de «${esc(into.name)}» ese día. Este dinero se sumará a ese valor. Si ya lo incluía, vuelve a poner el valor después de guardar.</p>` : ''}
         <p class="form-error" id="tx-err" hidden></p>
         ${t.id ? `<button class="btn danger block" type="button" data-del>Eliminar movimiento</button>` : ''}
         <div class="sticky-save"><button class="btn block" type="submit">${t.id ? 'Guardar cambios' : 'Guardar'}</button></div>
@@ -1383,12 +1417,16 @@ function openTxForm(existing = null, preset = {}) {
       const rec = { id: t.id || uid(), type: isMove ? 'traspaso' : t.type, amount, date: t.date, accountId: t.accountId, toAccountId: isMove ? t.toAccountId : null,
         categoryId: isMove ? null : t.categoryId, note: t.note.trim(), at: existing ? existing.at : Date.now() };
       if (t.type === 'inversion') rec.inv = true;
+      if (existing && existing.srcId && rec.type === 'ingreso') { rec.auto = true; rec.srcId = existing.srcId; }
+      const dst = isMove ? acc(rec.toAccountId) : null;
+      if (dst && rec.date < dst.start && canStartEarlier(dst)) dst.start = rec.date;
       if (existing) S.txns = S.txns.map((x) => x.id === rec.id ? rec : x); else S.txns.push(rec);
       S.settings.lastAccount[t.type] = t.accountId;
       save(); closeSheet();
-      UI.month = ymOf(rec.date) <= currentYM() ? ymOf(rec.date) : UI.month;
+      const future = rec.date > today();
+      if (ymOf(rec.date) <= currentYM() || UI.tab === 'movs') UI.month = ymOf(rec.date);
       syncRentas();
-      render(); toast(existing ? 'Cambios guardados' : t.type === 'inversion' ? `Inversión apuntada en ${acc(rec.toAccountId).name}` : 'Apuntado');
+      render(); toast(existing ? 'Cambios guardados' : future ? `Apuntado para el ${shortDate(rec.date)}` : t.type === 'inversion' ? `Inversión apuntada en ${acc(rec.toAccountId).name}` : 'Apuntado');
     });
     $('[data-new-inv]', root)?.addEventListener('click', () => {
       keep();
@@ -1561,11 +1599,14 @@ function openAccountForm(existing = null, preset = {}) {
           initial: used ? x.initial : round2(a.initial || 0), start: used ? x.start : a.start, rentas } : x);
         const n = syncRentas(); save(); closeSheet(); render(); toast(n ? `Guardado. Se han apuntado ${n} cobros de intereses` : 'Cambios guardados');
       } else {
-        const rec = { id: uid(), kind: a.kind, name: a.name.trim(), type: a.kind === 'cuenta' ? useOf(a).name : a.type.trim(), block: a.block, initial: round2(a.initial || 0), start: a.start, archived: false, created: Date.now() };
+        const rec = { id: uid(), kind: a.kind, name: a.name.trim(), type: a.kind === 'cuenta' ? useOf(a).name : a.type.trim(), block: a.block, initial: round2(a.initial || 0), start: a.start, openGain: 0, archived: false, created: Date.now() };
         if (a.block === 1) rec.use = a.use || 'liquidez';
         if (rentas) rec.rentas = rentas;
         S.accounts.push(rec);
-        if (a.kind === 'inversion' && !rentas && a.currentValue !== '' && isFinite(a.currentValue) && a.currentValue !== rec.initial) S.valuations.push({ id: uid(), accountId: rec.id, date: rec.start, value: round2(a.currentValue), at: Date.now() });
+        if (a.kind === 'inversion' && !rentas && a.currentValue !== '' && isFinite(a.currentValue) && a.currentValue !== rec.initial) {
+          S.valuations.push({ id: uid(), accountId: rec.id, date: rec.start, value: round2(a.currentValue), at: Date.now() });
+          rec.openGain = round2(a.currentValue - rec.initial);
+        }
         if (flow) {
           rec.initial = 0; rec.start = flow.date;
           S.txns.push({ id: uid(), type: 'traspaso', inv: true, amount: round2(flow.amount), date: flow.date, accountId: flow.accountId, toAccountId: rec.id, categoryId: null, note: (flow.note || '').trim(), at: Date.now() });
@@ -1802,7 +1843,7 @@ document.addEventListener('click', async (e) => {
   switch (act) {
     case 'close-sheet': { const r = sheetReturn; closeSheet(); if (r) r(); break; }
     case 'tab': UI.tab = el.dataset.tab; closeSheet(); render(); window.scrollTo(0, 0); break;
-    case 'month': { const n = addMonths(UI.month, Number(el.dataset.dir)); if (n <= currentYM()) { UI.month = n; render(); } break; }
+    case 'month': { const n = addMonths(UI.month, Number(el.dataset.dir)); if (n <= lastMonth() || n < UI.month) { UI.month = n; render(); } break; }
     case 'new-tx': openTxForm(); break;
     case 'edit-tx': { const t = S.txns.find((x) => x.id === el.dataset.id); if (t) openTxForm(t); break; }
     case 'new-account': openAccountForm(null, { kind: el.dataset.kind, block: el.dataset.block ? Number(el.dataset.block) : undefined }); break;
@@ -1849,10 +1890,16 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { UI.hiddenAt = Date.now(); }
-  else if (S.onboarded) { syncPots(); if (syncRentas() && !UI.locked && !sheetRoot.innerHTML) render(); }
-  else if (S.settings.pinHash && UI.hiddenAt && Date.now() - UI.hiddenAt > LOCK_AFTER_MS) { UI.locked = true; closeSheet(); render(); }
+  if (document.visibilityState === 'hidden') { UI.hiddenAt = Date.now(); flushSave(); return; }
+  if (!S.onboarded) return;
+  syncPots();
+  const due = syncRentas();
+  const away = UI.hiddenAt ? Date.now() - UI.hiddenAt : 0;
+  UI.hiddenAt = 0;
+  if (S.settings.pinHash && !UI.locked && away > LOCK_AFTER_MS) { UI.locked = true; sheetReturn = null; closeSheet(); render(); }
+  else if (due && !UI.locked && !sheetRoot.innerHTML) render();
 });
+window.addEventListener('pagehide', flushSave);
 
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); UI.installPrompt = e; if (S.onboarded && UI.tab === 'inicio') render(); });
 
