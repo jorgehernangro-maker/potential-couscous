@@ -1094,6 +1094,7 @@ function render() {
   applyTheme();
   if (!S.onboarded) { app.innerHTML = viewWelcome(); bindWelcome(); return; }
   if (UI.locked) { app.innerHTML = viewLock(); bindLock(); return; }
+  if (duo() && !S.settings.whoAsked) { app.innerHTML = viewWho(); return; }
   const views = { favs: viewFavs, inicio: duo() ? viewHomeDuo : viewHome, movs: viewMovs, stats: viewStats, cuentas: viewAccounts, plan: viewPlan, ajustes: viewSettings };
   const two = duo(), tabs = two ? [['plan', 'Plan', 'plan'], ['movs', 'Movimientos', 'list'], ['inicio', 'Inicio', 'home'], ['favs', 'Favoritos', 'star'], ['stats', 'Estadísticas', 'pie']]
     : [['inicio', 'Inicio', 'home'], ['plan', 'Plan', 'plan'], ['cuentas', 'Cuentas', 'wallet'], ['movs', 'Movimientos', 'list'], ['stats', 'Estadísticas', 'pie']];
@@ -1770,7 +1771,7 @@ function viewSettings() {
       <button class="btn danger" data-act="wipe">Borrar todos los datos</button>
     </section>
 
-    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.1</div>
+    <div class="about"><b>Mis Finanzas</b>Jorge Hernán-Gómez Rodríguez · Consultor Financiero Independiente<br>Versión 1.17.2</div>
   </div>
   <input type="file" id="import-file" accept=".json,application/json" hidden>`;
 }
@@ -2270,6 +2271,15 @@ function keypadHTML() {
   return `<div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button class="key" data-key="${n}">${n}</button>`).join('')}<span></span><button class="key" data-key="0">0</button><button class="key ghost" data-key="del" aria-label="Borrar">Borrar</button></div>`;
 }
 function dotsHTML(n) { return `<div class="pin-dots" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</div>`; }
+/** Entre dos: la primera vez en cada móvil (y al cargar una copia) se pregunta de quién es */
+function viewWho() {
+  return `<div class="full olive"><div class="inner who">
+    <h1 class="welcome-title">¿Quién eres?</h1>
+    <p class="welcome-text">Así este móvil sabe qué es tuyo y qué es de los dos.</p>
+    <div class="who-list">${S.people.map((p) => `<button class="who-btn" data-act="set-me" data-w="${p.id}"><span aria-hidden="true">${esc(p.name.slice(0, 1).toUpperCase())}</span>${esc(p.name)}</button>`).join('')}</div>
+    <p class="who-note">Solo se pregunta una vez. Puedes cambiarlo en Ajustes.</p>
+  </div></div>`;
+}
 function viewLock() {
   return `<div class="full olive"><div class="inner" style="justify-content:center">
     <p class="pin-title">Introduce tu PIN</p><p class="pin-sub" id="pin-msg"></p>
@@ -2890,7 +2900,7 @@ function pickImport() {
       const ok = await confirmSheet({ title: 'Recuperar copia', text: `La copia es del ${shortDate((data.exported || today()).slice(0, 10))}. Sustituirá todo lo que hay ahora en la app.`, ok: 'Sustituir', danger: true });
       if (!ok) return;
     }
-    S = normalize(st); S.onboarded = true;
+    S = normalize(st); S.onboarded = true; delete S.settings.whoAsked;   // la copia puede venir del móvil del otro
     UI.locked = false; UI.tab = 'inicio'; UI.month = currentYM();
     startHistory(); await writeState(S); render(); toast('Copia recuperada');
   };
@@ -2927,7 +2937,7 @@ document.addEventListener('click', async (e) => {
     case 'fold': toggleFold(el); break;
     case 'caro-go': caroGo(el); break;
     case 'space': UI.movWho = el.dataset.w; render(); window.scrollTo(0, 0); break;
-    case 'set-me': S.settings.me = el.dataset.w; wakeMole(); save(); render(); break;
+    case 'set-me': S.settings.me = el.dataset.w; S.settings.whoAsked = true; wakeMole(); save(); render(); break;
     case 'set-theme': S.settings.theme = el.dataset.w; save(); render(); break;
     case 'set-layout': S.settings.layout = el.dataset.w; save(); render(); break;
     case 'debt-open': UI.mole = 'open'; render(); break;

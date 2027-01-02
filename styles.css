@@ -774,3 +774,10 @@ button.list-row:active { background: var(--well); }
 .news li::marker { color: var(--gold); }
 .news-note { font-size: 14px; margin: 0 0 16px; }
 .news-row .btn { flex: 1; }
+.who { justify-content: center; }
+.who-list { display: grid; gap: 12px; }
+.who-btn { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 14px 18px; border: 1.5px solid rgba(255,255,255,0.28); border-radius: 20px; background: rgba(255,255,255,0.08); color: #fff; font: inherit; font-size: 20px; font-weight: 600; text-align: left; cursor: pointer; }
+.who-btn:active { background: rgba(255,255,255,0.18); }
+.who-btn:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.who-btn span { width: 44px; height: 44px; border-radius: 50%; background: var(--gold); color: #1F260F; display: grid; place-items: center; flex: none; }
+.who-note { margin: 18px 0 0; font-size: 13px; color: rgba(255,255,255,0.7); }

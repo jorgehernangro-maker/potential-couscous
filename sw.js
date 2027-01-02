@@ -1,11 +1,9 @@
 // Mis Finanzas — service worker: la app funciona sin conexión.
 // Al publicar una versión nueva, sube el número de VERSION y escribe en NEWS qué trae, en 2-4 líneas sencillas:
 // es lo que enseña el aviso «Hay una versión nueva» a quien tenga la anterior.
-const VERSION = 'mf-v1.17.1';
+const VERSION = 'mf-v1.17.2';
 const NEWS = [
-  'Cuentas para dos, con lo común y lo personal separados.',
-  'Plan con casillas: al marcar algo, se apunta solo.',
-  'Ocultar los saldos y deshacer lo último.',
+  'Si la lleváis entre dos, la primera vez pregunta quién eres.',
 ];
 const FILES = [
   './',
